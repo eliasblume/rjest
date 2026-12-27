@@ -1,0 +1,72 @@
+name: Release verified tarball
+on:
+  workflow_run:
+    workflows: ['Native package']
+    branches: [distribution]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      build_sha:
+        required: true
+        description: Full distribution commit used for a published package
+
+permissions:
+  contents: write
+  packages: read
+
+concurrency:
+  group: release-verified-tarball
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.repository == 'eliasblume/rjest' &&
+      github.ref == 'refs/heads/distribution' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      BUILD_SHA: ${{ inputs.build_sha || github.event.workflow_run.head_sha }}
+    steps:
+      - name: Fetch the exact registry archive and verify its integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/contents/distribution/package/package.json?ref=$BUILD_SHA" --jq .content | base64 -d > source.json
+          version=$(jq -er 'select(.name == "@eliasblume/rjest") | .version' source.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-native\.[0-9]+$ ]]
+          file="eliasblume-rjest-$version.tgz"
+          registry=https://npm.pkg.github.com
+          curl -fsS --retry 4 -H "Authorization: Bearer $GH_TOKEN" "$registry/@eliasblume%2frjest" -o metadata.json
+          tarball=$(jq -er --arg v "$version" '.versions[$v].dist.tarball' metadata.json)
+          [[ "$tarball" == "$registry/"* ]]
+          curl -fsSL --retry 4 -H "Authorization: Bearer $GH_TOKEN" "$tarball" -o "$file"
+          expected=$(jq -er --arg v "$version" '.versions[$v].dist.integrity' metadata.json)
+          actual="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+          [[ "$actual" == "$expected" ]]
+          tar -xOzf "$file" package/package.json | jq -e --arg v "$version" '.name == "@eliasblume/rjest" and .version == $v and (.scripts == null)' >/dev/null
+          tar -tzf "$file" > files.txt
+          for target in linux-x64 linux-arm64 win32-x64 win32-arm64 darwin-x64 darwin-arm64; do
+            suffix=""
+            if [[ "$target" == win32-* ]]; then suffix=".exe"; fi
+            for binary in jest jestd; do
+              grep -Fxq "package/bin/$target/$binary$suffix" files.txt
+            done
+          done
+          if grep -Ev '^package/(LICENSE|AGENTS\.md|README\.md|package\.json|rjest\.cjs|crates/rjest-runtime/src/([a-z-]+\.cjs|load-config\.js)|bin/(linux|win32|darwin)-(x64|arm64)/jestd?(\.exe)?)$' files.txt; then exit 1; fi
+          sha256sum "$file" > SHA256SUMS
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "ARCHIVE=$file" >> "$GITHUB_ENV"
+      - name: Create a versioned preview
+        run: |
+          set -euo pipefail
+          tag="native-$VERSION"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$ARCHIVE"
+          printf '%s\n' 'Install with pnpm in a project using Node 24 and Jest 30.' '' '```sh' "pnpm add -D $url" 'pnpm exec rjest --doctor' 'pnpm exec rjest --ci' '```' '' 'The archive is identical to the GitHub Packages tarball. It includes Linux glibc, macOS and Windows binaries on x64 and arm64.' > notes.md
+          gh release create "$tag" "$ARCHIVE" SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$BUILD_SHA" --prerelease --title "rjest $VERSION" --notes-file notes.md
