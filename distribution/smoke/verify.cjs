@@ -15,6 +15,7 @@ assert.match(archives[0],/^eliasblume-rjest-[a-zA-Z0-9.-]+\.tgz$/);
 pnpm(['add','--ignore-scripts','-D','./'+archives[0]]);
 const invoke = (...args) => JSON.parse(pnpm(['exec','rjest',...args]));
 console.log(invoke('--doctor'));
+assert.equal(pnpm(['exec','rjest','--version']), require('../package/package.json').version);
 fs.writeFileSync('jest.config.cjs',"module.exports={testMatch:['<rootDir>/*.test.ts'],coverageReporters:['json']};");
 fs.writeFileSync('value.ts','export const answer: number = 42;');
 fs.writeFileSync('sample.test.ts',"import {answer} from './value';test('works',()=>expect(answer).toBe(42));");
@@ -22,6 +23,10 @@ const data = invoke('--ci','--config','jest.config.cjs','--runInBand','--coverag
 assert.equal(data.num_passed_tests,1);
 assert.equal(data.success,true);
 assert.equal(Object.keys(JSON.parse(fs.readFileSync('coverage/coverage-final.json'))).length,1);
+if (process.platform === 'win32') {
+  delete process.env.CI;
+  assert.equal(invoke('--runInBand','--json').num_passed_tests,1);
+}
 fs.writeFileSync('sample.test.ts',"test('fails',()=>expect(1).toBe(2));");
 const failed = JSON.parse(pnpm(['exec','rjest','--ci','--json'], __dirname, 1));
 assert.equal(failed.num_failed_tests,1);

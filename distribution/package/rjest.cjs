@@ -18,11 +18,16 @@ const id = createHash('sha256').update(JSON.stringify([
 ])).digest('hex').slice(0, 20);
 const env = { ...process.env, RJEST_NATIVE_WORKER: '1', RJEST_FALLBACK: '0' };
 env.PATH = path.dirname(process.execPath) + path.delimiter + env.PATH;
-const temporary = !env.RJEST_SOCKET && (args.includes('--ci') || /^(1|true)$/i.test(env.CI || '')) &&
+// A persistent Windows daemon can inherit the caller's redirected handles.
+// Closing it before returning lets buffered command runners observe EOF.
+const captured = win && (!process.stdout.isTTY || !process.stderr.isTTY);
+const temporary = !env.RJEST_SOCKET &&
+  (captured || args.includes('--ci') || /^(1|true)$/i.test(env.CI || '')) &&
   !args.some(arg => arg.startsWith('--daemon-') || ['--help','--version','--doctor'].includes(arg));
 const key = 'rjest-' + id + (temporary ? '-' + process.pid : '');
 env.RJEST_SOCKET ||= win ? '\\\\.\\pipe\\' + key : path.join(os.tmpdir(), key + '.sock');
-env.RJEST_CACHE_DIR ||= path.join(os.tmpdir(), key);
+const scratch = temporary && !env.RJEST_CACHE_DIR ? fs.mkdtempSync(path.join(os.tmpdir(), 'rjest-cache-')) : null;
+env.RJEST_CACHE_DIR ||= scratch || path.join(os.tmpdir(), key);
 const run = (exe, argv, stdio = 'inherit') => {
   const result = spawnSync(exe, argv, { stdio, env, windowsHide: true });
   if (result.error) throw result.error;
@@ -30,6 +35,10 @@ const run = (exe, argv, stdio = 'inherit') => {
 };
 
 function main() {
+  if (args.length === 1 && (args[0] === '--version' || args[0] === '-V')) {
+    console.log(pkg.version);
+    return 0;
+  }
   if (args.includes('--fallback-to-jest') || /^(true|1|yes)$/i.test(process.env.RJEST_FALLBACK || '')) {
     return run(process.execPath, [project.resolve('jest/bin/jest'), ...args.filter(a => a !== '--fallback-to-jest')]);
   }
@@ -62,4 +71,9 @@ try {
 } catch (error) {
   console.error('rjest:', error.message);
   process.exitCode = 1;
+} finally {
+  if (scratch) {
+    try { fs.rmSync(scratch, {recursive:true, force:true, maxRetries:3}); }
+    catch { console.error('rjest: unable to remove temporary cache'); }
+  }
 }

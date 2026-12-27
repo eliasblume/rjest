@@ -42,7 +42,9 @@ pnpm exec rjest --daemon-stop
 In CI, install from the lockfile with `pnpm install --frozen-lockfile`.
 Scope registry credentials to installation. CI starts an isolated daemon
 and stops it at the end of the command unless you set `RJEST_SOCKET`.
-Local commands reuse a daemon scoped to the current directory and version.
+Interactive commands reuse a daemon scoped to the current directory and version.
+On Windows, redirected commands also stop their daemon on exit so tools
+capturing output receive end-of-file promptly.
 Use `--daemon-restart` after changing environment variables.
 
 The native worker targets Node projects. For custom environments and
