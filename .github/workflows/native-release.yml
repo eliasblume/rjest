@@ -6,11 +6,12 @@ on:
     types: [completed]
   workflow_dispatch:
     inputs:
-      build_sha:
+      run_id:
         required: true
-        description: Full distribution commit used for a published package
+        description: Run ID of a successful Native package build
 
 permissions:
+  actions: read
   contents: write
   packages: read
 
@@ -31,9 +32,29 @@ jobs:
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      BUILD_SHA: ${{ inputs.build_sha || github.event.workflow_run.head_sha }}
+      BUILD_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
     steps:
-      - name: Fetch the exact registry archive and verify its integrity
+      - name: Verify the publishing run
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_ID" > run.json
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .head_repository.full_name == $repo and .head_branch == "distribution" and
+            .path == ".github/workflows/native-package.yml" and .conclusion == "success" and
+            (.event == "push" or .event == "workflow_dispatch")' run.json
+          echo "BUILD_SHA=$(jq -er .head_sha run.json)" >> "$GITHUB_ENV"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_ID/jobs" > jobs.json
+          if jq -e 'any(.jobs[].steps[]; (.name | startswith("Cross-compile")) and .conclusion == "success")' jobs.json; then
+            echo "CROSS_COMPILED=yes" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ env.BUILD_ID }}
+          name: preview-package
+          path: assembled
+      - name: Compare registry archive with the original build and verify contents
         shell: bash
         run: |
           set -euo pipefail
@@ -47,9 +68,7 @@ jobs:
           tarball=$(jq -er --arg v "$version" '.versions[$v].dist.tarball' metadata.json)
           [[ "$tarball" == "$registry/"* ]]
           curl -fsSL --retry 4 -H "Authorization: Bearer $GH_TOKEN" "$tarball" -o "$file"
-          expected=$(jq -er --arg v "$version" '.versions[$v].dist.integrity' metadata.json)
-          actual="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
-          [[ "$actual" == "$expected" ]]
+          cmp "assembled/$file" "$file"
           tar -xOzf "$file" package/package.json | jq -e --arg v "$version" '.name == "@eliasblume/rjest" and .version == $v and (.scripts == null)' >/dev/null
           tar -tzf "$file" > files.txt
           for target in linux-x64 linux-arm64 win32-x64 win32-arm64 darwin-x64 darwin-arm64; do
@@ -69,4 +88,7 @@ jobs:
           tag="$VERSION"
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$ARCHIVE"
           printf '%s\n' 'Install with pnpm in a project using Node 24 and Jest 30.' '' '```sh' "pnpm add -D $url" 'pnpm exec rjest --doctor' 'pnpm exec rjest --ci' '```' '' 'The archive is identical to the GitHub Packages tarball. It includes Linux glibc, macOS and Windows binaries on x64 and arm64.' > notes.md
+          if [[ "${CROSS_COMPILED:-}" == yes ]]; then
+            printf '\n%s\n' 'The macOS arm64 binaries were cross-compiled on an Intel Mac and checked for architecture and signature. The other five targets passed package tests on native runners.' >> notes.md
+          fi
           gh release create "$tag" "$ARCHIVE" SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$BUILD_SHA" --prerelease --title "rjest $VERSION" --notes-file notes.md
