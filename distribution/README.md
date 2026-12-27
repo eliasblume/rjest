@@ -3,22 +3,23 @@
 The `distribution` branch contains the release tooling. Keep upstream
 contributions on a separate branch based directly on upstream main.
 
-1. Choose a new version such as `0.1.3-native.2` in
-   [the package manifest](package/package.json). Update the versioned URL
-   in the root README with the same version. Never reuse a published version.
+1. Increment the preview version in [the package manifest](package/package.json).
+   Never reuse a published version.
 2. Push the change to `distribution`. The [package workflow](../.github/workflows/native-package.yml)
    builds the CLI and daemon on four hosted runners. Each job assembles
    a package for its own platform and installs the tarball with pnpm in a
    disposable Jest 30 project. It checks diagnostics, TypeScript, coverage
    and the exit code for a failing assertion.
-3. When all platforms pass, the publish job assembles a single package
-   containing all four binary pairs and the shared runtime. It publishes to
-   GitHub Packages using the job token.
+3. When all platforms pass, the pack job assembles all four binary pairs
+   and the shared runtime with pnpm. Only the publish job can request an
+   OIDC token. It sends the archive to public npm with provenance using
+   [trusted publishing](https://docs.npmjs.com/trusted-publishers/).
+   The npm package trusts `eliasblume/rjest` and `native-package.yml`.
+   Keep that filename in sync with npm if the workflow moves.
 4. The [release workflow](../.github/workflows/native-release.yml) downloads
    the registry archive, compares it byte for byte with the CI artifact,
    checks the file list and creates a prerelease with the package version
-   as its tag. Use the
-   attached tarball URL for token-free installations.
+   as its tag. Install with `pnpm add -D -E @eliasblume/rjest`.
 
 For a failed build, rerun the failed jobs. Each release requires passing
 package tests on Windows and Linux with glibc, each on x64 and arm64.

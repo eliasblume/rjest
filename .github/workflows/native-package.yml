@@ -64,13 +64,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish:
+  pack:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
-      packages: write
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -79,8 +78,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '24'
-          registry-url: https://npm.pkg.github.com
-          scope: '@eliasblume'
           package-manager-cache: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
@@ -102,9 +99,31 @@ jobs:
           path: distribution/eliasblume-rjest-*.tgz
           if-no-files-found: error
           retention-days: 7
-      - name: Publish to GitHub Packages
-        working-directory: distribution/package
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish:
+    needs: pack
+    if: github.repository == 'eliasblume/rjest' && github.ref == 'refs/heads/distribution'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: preview-package
+      - name: Publish the tested archive to public npm with OIDC
         run: |
-          pnpm publish ../eliasblume-rjest-*.tgz --no-git-checks --registry=https://npm.pkg.github.com --tag=latest
+          set -euo pipefail
+          files=(eliasblume-rjest-*.tgz)
+          test "${#files[@]}" -eq 1
+          tar -xOzf "${files[0]}" package/package.json | jq -e '
+            .name == "@eliasblume/rjest" and (.version | test("^[0-9]+[.][0-9]+[.][0-9]+-native[.][0-9]+$")) and
+            .repository.url == "git+https://github.com/eliasblume/rjest.git" and
+            .publishConfig.registry == "https://registry.npmjs.org/" and .scripts == null'
+          npm publish "./${files[0]}" --access public --tag latest --provenance --ignore-scripts --registry=https://registry.npmjs.org/

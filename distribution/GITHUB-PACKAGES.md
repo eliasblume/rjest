@@ -1,8 +1,10 @@
-# Set up pnpm with GitHub Packages
+# GitHub Packages for older previews
 
-Use this when a project depends on `@eliasblume/rjest` by version. For a new
-project, the [release download](https://github.com/eliasblume/rjest/releases)
-also works without a GitHub login.
+**For current previews use public npm.** Run `pnpm add -D -E @eliasblume/rjest`
+without setting up a token. If you previously added
+`@eliasblume:registry=https://npm.pkg.github.com`, remove that override first.
+Keep credentials for other packages. The instructions below are only for
+projects still using a preview hosted on GitHub Packages.
 
 ## Give this to your coding agent
 

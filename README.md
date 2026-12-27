@@ -5,11 +5,11 @@ on Linux with glibc or Windows, on x64 or arm64.
 
 ## Install with pnpm
 
-The [preview releases](https://github.com/eliasblume/rjest/releases) provide
-versioned tarballs. No GitHub token, install hook or Rust toolchain is required.
+Install the [public npm package](https://www.npmjs.com/package/@eliasblume/rjest)
+in a Jest 30 project. No token, install hook or Rust toolchain is required.
 
 ```sh
-pnpm add -D https://github.com/eliasblume/rjest/releases/download/0.1.3-native.2/eliasblume-rjest-0.1.3-native.2.tgz
+pnpm add -D -E @eliasblume/rjest
 pnpm exec rjest --doctor
 pnpm exec rjest --runInBand
 ```
@@ -17,9 +17,10 @@ pnpm exec rjest --runInBand
 Commit the lockfile. The CLI is named `rjest`, so `pnpm exec jest` still
 runs the project's original Jest binary. Set `"test": "rjest"` in
 `package.json` to use `pnpm test`, or keep a separate script for the preview.
-For a version pin in `package.json`, use the
-[GitHub Packages setup guide](distribution/GITHUB-PACKAGES.md). It includes
-one-time browser sign-in instructions and a prompt for your coding agent.
+If you previously configured GitHub Packages for this preview, remove the
+`@eliasblume:registry=https://npm.pkg.github.com` override before installing.
+Keep unrelated scopes and credentials. [Release archives](https://github.com/eliasblume/rjest/releases)
+are also available.
 
 ## Local development and CI
 

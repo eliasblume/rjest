@@ -13,7 +13,6 @@ on:
 permissions:
   actions: read
   contents: write
-  packages: read
 
 concurrency:
   group: release-verified-tarball
@@ -59,11 +58,11 @@ jobs:
           version=$(jq -er 'select(.name == "@eliasblume/rjest") | .version' source.json)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-native\.[0-9]+$ ]]
           file="eliasblume-rjest-$version.tgz"
-          registry=https://npm.pkg.github.com
-          curl -fsS --retry 4 -H "Authorization: Bearer $GH_TOKEN" "$registry/@eliasblume%2frjest" -o metadata.json
-          tarball=$(jq -er --arg v "$version" '.versions[$v].dist.tarball' metadata.json)
+          registry=https://registry.npmjs.org
+          curl -fsS --retry 5 --retry-all-errors "$registry/@eliasblume%2frjest/$version" -o metadata.json
+          tarball=$(jq -er '.dist.tarball' metadata.json)
           [[ "$tarball" == "$registry/"* ]]
-          curl -fsSL --retry 4 -H "Authorization: Bearer $GH_TOKEN" "$tarball" -o "$file"
+          curl -fsSL --retry 4 --retry-all-errors "$tarball" -o "$file"
           cmp "assembled/$file" "$file"
           tar -xOzf "$file" package/package.json | jq -e --arg v "$version" '.name == "@eliasblume/rjest" and .version == $v and (.scripts == null)' >/dev/null
           tar -tzf "$file" > files.txt
@@ -82,6 +81,5 @@ jobs:
         run: |
           set -euo pipefail
           tag="$VERSION"
-          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$ARCHIVE"
-          printf '%s\n' 'Install with pnpm in a project using Node 24 and Jest 30.' '' '```sh' "pnpm add -D $url" 'pnpm exec rjest --doctor' 'pnpm exec rjest --ci' '```' '' 'The archive is identical to the GitHub Packages tarball. It includes Linux glibc and Windows binaries on x64 and arm64.' > notes.md
+          printf '%s\n' 'Install with pnpm in a project using Node 24 and Jest 30.' '' '```sh' "pnpm add -D -E @eliasblume/rjest@$VERSION" 'pnpm exec rjest --doctor' 'pnpm exec rjest --ci' '```' '' 'The archive is identical to the public npm tarball. It includes Linux glibc and Windows binaries on x64 and arm64.' > notes.md
           gh release create "$tag" "$ARCHIVE" SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$BUILD_SHA" --prerelease --title "rjest $VERSION" --notes-file notes.md

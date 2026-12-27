@@ -9,29 +9,13 @@ runtime downloads are required.
 
 ## Install
 
-For a token-free install, use the pnpm command in the
-[preview release](https://github.com/eliasblume/rjest/releases) and commit
-the lockfile. Run `pnpm exec rjest --doctor` to check the installation.
-
-### GitHub Packages
-
-For local development, follow the
-[pnpm setup guide](https://github.com/eliasblume/rjest/blob/distribution/distribution/GITHUB-PACKAGES.md).
-It supports GitHub CLI browser sign-in and preserves existing credentials.
-
-For CI using an environment variable, configure the registry during installation.
-
-```ini
-@eliasblume:registry=https://npm.pkg.github.com
-//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
-```
-
-Set `NODE_AUTH_TOKEN` through your secret manager. Use a classic token with
-`read:packages` and package access, or a job token with package read permission
-for a repository granted access. Keep the token itself out of version control.
+Install from [public npm](https://www.npmjs.com/package/@eliasblume/rjest).
+No registry credentials are required. If you previously used GitHub Packages
+for this preview, remove its `@eliasblume:registry` override first. Keep
+credentials and scope settings for your other packages.
 
 ```sh
-pnpm add -D @eliasblume/rjest jest@30
+pnpm add -D -E @eliasblume/rjest jest@30
 pnpm exec rjest --doctor
 pnpm exec rjest
 ```
@@ -50,7 +34,7 @@ pnpm exec rjest --daemon-stop
 ```
 
 In CI, install from the lockfile with `pnpm install --frozen-lockfile`.
-Scope registry credentials to installation. CI starts an isolated daemon
+CI starts an isolated daemon
 and stops it at the end of the command unless you set `RJEST_SOCKET`.
 Interactive commands reuse a daemon scoped to the current directory and version.
 On Windows, redirected commands also stop their daemon on exit so tools
