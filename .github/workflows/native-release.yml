@@ -74,7 +74,8 @@ jobs:
               grep -Fxq "package/bin/$target/$binary$suffix" files.txt
             done
           done
-          if grep -Ev '^package/(LICENSE|AGENTS\.md|README\.md|package\.json|rjest\.cjs|crates/rjest-runtime/src/([a-z-]+\.cjs|load-config\.js)|bin/(linux|win32)-(x64|arm64)/jestd?(\.exe)?)$' files.txt; then exit 1; fi
+          grep -Fxq 'package/crates/rjest-runtime/src/worker.js' files.txt
+          if grep -Ev '^package/(LICENSE|AGENTS\.md|README\.md|package\.json|rjest\.cjs|crates/rjest-runtime/src/([a-z-]+\.cjs|(load-config|worker)\.js)|bin/(linux|win32)-(x64|arm64)/jestd?(\.exe)?)$' files.txt; then exit 1; fi
           sha256sum "$file" > SHA256SUMS
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "ARCHIVE=$file" >> "$GITHUB_ENV"
@@ -82,5 +83,5 @@ jobs:
         run: |
           set -euo pipefail
           tag="$VERSION"
-          printf '%s\n' 'Install with pnpm in a project using Node 24 and Jest 30.' '' '```sh' "pnpm add -D -E @eliasblume/rjest@$VERSION" 'pnpm exec rjest --doctor' 'pnpm exec rjest --ci' '```' '' 'The archive is identical to the public npm tarball. It includes Linux glibc and Windows binaries on x64 and arm64.' > notes.md
+          printf '%s\n' 'Install with pnpm on Node 24. The standalone worker runs without Jest.' '' '```sh' "pnpm add -D -E @eliasblume/rjest@$VERSION" 'pnpm exec rjest --doctor' 'pnpm exec rjest --ci' '```' '' 'The archive is identical to the public npm tarball. It includes Linux glibc and Windows binaries on x64 and arm64.' > notes.md
           gh release create "$tag" "$ARCHIVE" SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$BUILD_SHA" --prerelease --title "rjest $VERSION" --notes-file notes.md
