@@ -44,10 +44,6 @@ jobs:
             .path == ".github/workflows/native-package.yml" and .conclusion == "success" and
             (.event == "push" or .event == "workflow_dispatch")' run.json
           echo "BUILD_SHA=$(jq -er .head_sha run.json)" >> "$GITHUB_ENV"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_ID/jobs" > jobs.json
-          if jq -e 'any(.jobs[].steps[]; (.name | startswith("Cross-compile")) and .conclusion == "success")' jobs.json; then
-            echo "CROSS_COMPILED=yes" >> "$GITHUB_ENV"
-          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -71,14 +67,14 @@ jobs:
           cmp "assembled/$file" "$file"
           tar -xOzf "$file" package/package.json | jq -e --arg v "$version" '.name == "@eliasblume/rjest" and .version == $v and (.scripts == null)' >/dev/null
           tar -tzf "$file" > files.txt
-          for target in linux-x64 linux-arm64 win32-x64 win32-arm64 darwin-x64 darwin-arm64; do
+          for target in linux-x64 linux-arm64 win32-x64 win32-arm64; do
             suffix=""
             if [[ "$target" == win32-* ]]; then suffix=".exe"; fi
             for binary in jest jestd; do
               grep -Fxq "package/bin/$target/$binary$suffix" files.txt
             done
           done
-          if grep -Ev '^package/(LICENSE|AGENTS\.md|README\.md|package\.json|rjest\.cjs|crates/rjest-runtime/src/([a-z-]+\.cjs|load-config\.js)|bin/(linux|win32|darwin)-(x64|arm64)/jestd?(\.exe)?)$' files.txt; then exit 1; fi
+          if grep -Ev '^package/(LICENSE|AGENTS\.md|README\.md|package\.json|rjest\.cjs|crates/rjest-runtime/src/([a-z-]+\.cjs|load-config\.js)|bin/(linux|win32)-(x64|arm64)/jestd?(\.exe)?)$' files.txt; then exit 1; fi
           sha256sum "$file" > SHA256SUMS
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "ARCHIVE=$file" >> "$GITHUB_ENV"
@@ -87,8 +83,5 @@ jobs:
           set -euo pipefail
           tag="$VERSION"
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$ARCHIVE"
-          printf '%s\n' 'Install with pnpm in a project using Node 24 and Jest 30.' '' '```sh' "pnpm add -D $url" 'pnpm exec rjest --doctor' 'pnpm exec rjest --ci' '```' '' 'The archive is identical to the GitHub Packages tarball. It includes Linux glibc, macOS and Windows binaries on x64 and arm64.' > notes.md
-          if [[ "${CROSS_COMPILED:-}" == yes ]]; then
-            printf '\n%s\n' 'The macOS arm64 binaries were cross-compiled on an Intel Mac and checked for architecture and signature. The other five targets passed package tests on native runners.' >> notes.md
-          fi
+          printf '%s\n' 'Install with pnpm in a project using Node 24 and Jest 30.' '' '```sh' "pnpm add -D $url" 'pnpm exec rjest --doctor' 'pnpm exec rjest --ci' '```' '' 'The archive is identical to the GitHub Packages tarball. It includes Linux glibc and Windows binaries on x64 and arm64.' > notes.md
           gh release create "$tag" "$ARCHIVE" SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$BUILD_SHA" --prerelease --title "rjest $VERSION" --notes-file notes.md
