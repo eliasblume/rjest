@@ -7,14 +7,13 @@ const test = require('node:test');
 
 // Runs the code as a test file in a standalone worker and returns its tests.
 function run(t, code) {
-  // Keep the worker outside the project's node_modules lookup path.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rjest-equal-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const worker = path.join(dir, 'worker.cjs');
-  fs.copyFileSync(path.join(__dirname, '../src/worker.js'), worker);
+  const worker = require.resolve('../src/worker.js');
 
   const request = { type: 'run', path: path.join(dir, 'equal.test.js'), code, config: {} };
   const child = spawnSync(process.execPath, [worker], {
+    windowsHide: true,
     env: { ...process.env, NODE_PATH: '' },
     input: JSON.stringify(request) + '\n',
     encoding: 'utf8',

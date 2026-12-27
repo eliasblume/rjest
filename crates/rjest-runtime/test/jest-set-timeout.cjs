@@ -7,9 +7,8 @@ const test = require('node:test');
 
 test('jest.setTimeout sets the default timeout for the file', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rjest-timeout-'));
-  const worker = path.join(dir, 'worker.cjs');
-  fs.copyFileSync(path.join(__dirname, '../src/worker.js'), worker);
-  t.after(() => { fs.unlinkSync(worker); fs.rmdirSync(dir); });
+  const worker = require.resolve('../src/worker.js');
+  t.after(() => { fs.rmdirSync(dir); });
   const request = {
     type: 'run',
     path: path.join(dir, 'timeout.test.js'),
@@ -22,6 +21,7 @@ test('jest.setTimeout sets the default timeout for the file', (t) => {
     config: {},
   };
   const child = spawnSync(process.execPath, [worker], {
+    windowsHide: true,
     env: { ...process.env, NODE_PATH: '' },
     input: JSON.stringify(request) + '\n',
     encoding: 'utf8',

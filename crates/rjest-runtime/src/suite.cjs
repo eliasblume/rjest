@@ -3,6 +3,7 @@
 // Keep deadlines and durations independent of the test's fake clock.
 const { setTimeout: startTimer, clearTimeout: stopTimer } = require('node:timers');
 const { performance } = require('node:perf_hooks');
+const bindEach = require('./each.cjs');
 
 function invoke({ fn, timeout, kind }, context, defaultTimeout) {
   const ms = timeout ?? defaultTimeout;
@@ -56,7 +57,6 @@ function block(name, mode) {
 }
 
 module.exports = function createSuite({
-  projectRequire,
   testNamePattern,
   testTimeout = 5000,
   beforeTest,
@@ -86,6 +86,11 @@ module.exports = function createSuite({
     function add(title, fn, timeout) {
       checkRegistration();
       const name = fullName(title);
+      // Older rjest snapshots separate describe blocks with " > ". Build
+      // the key from the tree since titles themselves can contain spaces.
+      const legacyName = current === root
+        ? name
+        : current.legacyName + ' > ' + name.slice(current.name.length + 1);
       if (mode === 'todo') {
         if (arguments.length !== 1) throw new TypeError('test.todo takes only a name');
       } else if (typeof fn !== 'function') {
@@ -93,7 +98,7 @@ module.exports = function createSuite({
       }
 
       if (kind === 'test') {
-        current.children.push({ name, fn, timeout, kind, mode });
+        current.children.push({ name, legacyName, fn, timeout, kind, mode });
         if (current.mode !== 'skip' && (mode === 'only' || (!mode && current.mode === 'only'))) {
           focused = true;
         }
@@ -103,6 +108,7 @@ module.exports = function createSuite({
 
       const parent = current;
       current = block(name, parent.mode === 'skip' ? 'skip' : (mode ?? parent.mode));
+      current.legacyName = legacyName;
       parent.children.push(current);
       const previousCount = count;
       try {
@@ -118,9 +124,7 @@ module.exports = function createSuite({
         current = parent;
       }
     }
-    if (mode !== 'todo') {
-      add.each = (...args) => projectRequire('jest-each').bind(add, kind === 'test')(...args);
-    }
+    if (mode !== 'todo') add.each = bindEach(add, kind === 'test');
     return add;
   }
 
@@ -180,7 +184,7 @@ module.exports = function createSuite({
     const context = Object.create(null);
     const errors = [...setupErrors];
     try {
-      await beforeTest?.(item.name);
+      await beforeTest?.(item.name, item.legacyName);
       await runHooks(before, errors, context);
       if (!errors.length) await invoke(item, context, testTimeout);
     } catch (error) {

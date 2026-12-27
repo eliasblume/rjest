@@ -47,45 +47,6 @@ function compileSource(source, file) {
   );
 }
 
-// pnpm keeps Jest's internal dependencies private to each package. Walk
-// dependency edges using resolution only, without loading a second runner.
-function dependencies(root) {
-  const project = createRequire(path.join(root, 'package.json'));
-  const parents = {
-    '@jest/core': 'jest',
-    '@jest/reporters': '@jest/core',
-    'jest-util': '@jest/reporters',
-    'istanbul-lib-instrument': '@jest/reporters',
-    'istanbul-lib-coverage': '@jest/reporters',
-    'istanbul-lib-report': '@jest/reporters',
-    'istanbul-reports': '@jest/reporters',
-    'jest-runtime': '@jest/core',
-    'jest-config': '@jest/core',
-    'jest-circus': 'jest-config',
-    '@jest/expect': 'jest-circus',
-    expect: '@jest/expect',
-    'jest-each': 'jest-circus',
-    'jest-snapshot': 'jest-runtime',
-    'jest-mock': 'jest-runtime',
-    '@jest/fake-timers': 'jest-runtime',
-  };
-  const locations = new Map();
-  function resolve(name) {
-    if (!locations.has(name)) {
-      let filename;
-      try {
-        filename = project.resolve(name);
-      } catch (err) {
-        if (!Object.hasOwn(parents, name)) throw err;
-        filename = createRequire(resolve(parents[name])).resolve(name);
-      }
-      locations.set(name, filename);
-    }
-    return locations.get(name);
-  }
-  return (name) => project(resolve(name));
-}
-
 function resolveFile(req, id, parent, directories) {
   if (isBuiltin(id)) {
     // Some built-ins exist only with the node: prefix.
@@ -214,7 +175,7 @@ function createModules({ config, coverage, entry, code, transform, globals, jest
     const resolve = (id) => mapped(id) ?? resolveFile(req, id, filename, directories);
     function load(id, actual = false) {
       if (id === '@jest/globals') return { ...globals, jest: api };
-      const file = factories.has(id) ? id : resolve(id);
+      const file = id === entry || factories.has(id) ? id : resolve(id);
       if (!actual && factories.has(file)) {
         if (!mocks.has(file)) mocks.set(file, factories.get(file)());
         return mocks.get(file);
@@ -329,4 +290,4 @@ function createModules({ config, coverage, entry, code, transform, globals, jest
   }
   return context(entry);
 }
-module.exports = { dependencies, createModules };
+module.exports = { createModules };

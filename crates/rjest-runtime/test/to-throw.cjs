@@ -6,12 +6,9 @@ const path = require('node:path');
 const test = require('node:test');
 
 test('standalone toThrow checks regex literals from the test VM', (t) => {
-  // Keep the worker outside the project's node_modules lookup path.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rjest-throw-'));
-  const worker = path.join(dir, 'worker.cjs');
-  fs.copyFileSync(path.join(__dirname, '../src/worker.js'), worker);
+  const worker = require.resolve('../src/worker.js');
   t.after(() => {
-    fs.unlinkSync(worker);
     fs.rmdirSync(dir);
   });
 
@@ -27,6 +24,7 @@ test('standalone toThrow checks regex literals from the test VM', (t) => {
     config: {},
   };
   const child = spawnSync(process.execPath, [worker], {
+    windowsHide: true,
     env: { ...process.env, NODE_PATH: '' },
     input: JSON.stringify(request) + '\n',
     encoding: 'utf8',

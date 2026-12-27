@@ -5,12 +5,10 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-test('fallback expect supports call and return mock matchers', (t) => {
+test('standalone expect supports call and return mock matchers', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rjest-mock-'));
-  const worker = path.join(dir, 'worker.cjs');
-  fs.copyFileSync(path.join(__dirname, '../src/worker.js'), worker);
+  const worker = require.resolve('../src/worker.js');
   t.after(() => {
-    fs.unlinkSync(worker);
     fs.rmdirSync(dir);
   });
   const request = {
@@ -44,6 +42,7 @@ test('fallback expect supports call and return mock matchers', (t) => {
     config: {},
   };
   const child = spawnSync(process.execPath, [worker], {
+    windowsHide: true,
     env: { ...process.env, NODE_PATH: '' },
     input: JSON.stringify(request) + '\n',
     encoding: 'utf8',

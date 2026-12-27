@@ -1,10 +1,18 @@
 # Native transform worker
 
-Set `RJEST_NATIVE_WORKER=1` before starting a fresh daemon to select
-`src/native-worker.cjs`. Keep all the runtime scripts together, including
-`load-config.js` and `coverage.cjs`. Run the CLI from a Node project with Jest 30 installed.
-The experimental worker runs Node tests and uses the project's standalone
-assertions, snapshots, mocks, fake timers and table formatting.
+The daemon launches `src/worker.js` for every run. When building from source,
+install the runtime dependencies once from the repository root.
+
+```sh
+pnpm --dir crates/rjest-runtime install --frozen-lockfile
+```
+
+Keep the runtime scripts together. The worker supplies assertions, module
+mocks, spies, snapshots and table formatting. It loads Sinon for fake clocks
+and Istanbul and picomatch for coverage. A test project only needs Jest
+when explicitly falling back to Jest or when its own configuration imports
+Jest packages. Imports from `@jest/globals` resolve to the suite's globals.
+Restart any existing daemon after upgrading.
 
 The daemon compiles tests and local JavaScript and TypeScript imports with SWC. A worker sends a
 transform request over its existing pipes when a synchronous import first
@@ -55,7 +63,7 @@ set `RJEST_BIN_DIR` to its absolute directory and run from the project root.
 ```sh
 set -eu
 pnpm install --frozen-lockfile
-export RJEST_NATIVE_WORKER=1 RJEST_FALLBACK=0
+export RJEST_FALLBACK=0
 job_dir=$(mktemp -d)
 export RJEST_SOCKET="$job_dir/runner.sock" RJEST_CACHE_DIR="$job_dir/cache"
 runner="$RJEST_BIN_DIR/jest"
@@ -99,14 +107,17 @@ providers, especially with generated code and TypeScript decorators.
 - Module mocks support explicit factories and generated mocks for individual
   imports. Custom environments, global automocking, custom coverage providers
   and resolver plugins are outside this mode.
+- Snapshot files use Jest's escaped template literals. An explicit `-u`
+  can update external snapshots. Inline snapshots must already be recorded.
+  Custom matchers and serializers have a smaller helper API than Jest, and
+  their output may differ for unusual objects.
 
 ## Checks
 
-From the repository root, run `cargo test --workspace --locked --lib --bins`.
-From a project with Jest installed, run the following with the checkout path
-adjusted to your machine.
+Run from the repository root after installing the runtime dependencies.
 
 ```sh
-cargo build --manifest-path ../rjest/Cargo.toml --release --locked -p rjest-cli -p jestd
-pnpm exec node --test ../rjest/tests/native-cli.cjs ../rjest/tests/assertions.cjs ../rjest/tests/suite.cjs ../rjest/tests/native-worker.cjs
+cargo test --workspace --locked --lib --bins
+cargo build --release --locked -p rjest-cli -p jestd
+pnpm --dir crates/rjest-runtime exec node --test "test/*.cjs" "../../tests/*.cjs"
 ```
