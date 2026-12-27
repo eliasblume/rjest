@@ -15,12 +15,21 @@ contributions on a separate branch based directly on upstream main.
    containing all six binary pairs and the shared runtime. It publishes to
    GitHub Packages using the job token.
 4. The [release workflow](../.github/workflows/native-release.yml) downloads
-   the registry archive, checks the integrity digest and file list, and
+   the registry archive, compares it byte for byte with the CI artifact,
+   checks the file list and
    creates a prerelease with the exact package version as its tag. Use the
    attached tarball URL for token-free installations.
 
-For a failed build, rerun the failed jobs. If publication succeeded and
-only release creation failed, run **Release verified tarball** manually
-with the full distribution commit SHA that produced the package. Verify
-the prerelease and checksum before announcing it. Keep source changes
-and install tests generic. Build artifacts on hosted runners only.
+For a failed build, rerun the failed jobs. If Apple Silicon runners are
+unavailable and the other five builds passed, run **Native package** with
+the failed push's run ID as `resume`. Within the seven-day artifact window
+this rechecks the five packages and cross-compiles macOS arm64 on Intel.
+The Intel runner can check the architecture and signature only. The release
+notes identify these builds. Changes to the Rust or runtime sources require
+a fresh build.
+
+If publication succeeded and only release creation failed, run **Release
+verified tarball** manually with the successful package run ID while the
+archive is retained. Verify the prerelease and checksum before announcing
+it. Keep source changes and install tests generic. Build artifacts on hosted
+runners only.

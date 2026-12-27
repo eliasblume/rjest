@@ -30,8 +30,9 @@ pnpm exec rjest --ci --coverage --maxWorkers=3
 pnpm exec rjest --ci --config jest.config.js --shard=1/3
 ```
 
-CI uses an isolated daemon for each command. Local sessions reuse a daemon
-per checkout and installed version. Run `pnpm exec rjest --daemon-stop`
+CI and redirected Windows commands use an isolated daemon for each run.
+Interactive sessions reuse a daemon per checkout and installed version.
+Run `pnpm exec rjest --daemon-stop`
 when finished. Use one project per coverage invocation and verify
 thresholds with this provider before switching CI. Custom environments
 and asynchronous asset transforms are outside the native worker's scope.
