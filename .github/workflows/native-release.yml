@@ -66,7 +66,7 @@ jobs:
       - name: Create a versioned preview
         run: |
           set -euo pipefail
-          tag="native-$VERSION"
+          tag="$VERSION"
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$ARCHIVE"
           printf '%s\n' 'Install with pnpm in a project using Node 24 and Jest 30.' '' '```sh' "pnpm add -D $url" 'pnpm exec rjest --doctor' 'pnpm exec rjest --ci' '```' '' 'The archive is identical to the GitHub Packages tarball. It includes Linux glibc, macOS and Windows binaries on x64 and arm64.' > notes.md
           gh release create "$tag" "$ARCHIVE" SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$BUILD_SHA" --prerelease --title "rjest $VERSION" --notes-file notes.md
