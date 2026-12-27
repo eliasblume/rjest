@@ -1,7 +1,7 @@
 # rjest native preview
 
 This fork packages a native SWC worker for Jest 30 projects. Use Node 24
-on Linux with glibc, macOS or Windows, on x64 or arm64.
+on Linux with glibc or Windows, on x64 or arm64.
 
 ## Install with pnpm
 

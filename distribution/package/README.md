@@ -4,12 +4,19 @@ Prebuilt rjest with the native SWC worker enabled. The only CLI name is
 `rjest`, so your existing `jest` command stays available. This is an
 independent preview based on [neul-labs/rjest](https://github.com/neul-labs/rjest).
 Use Node 24 and Jest 30. The package includes the CLI, daemon and runtime
-for Linux glibc, macOS and Windows on x64 and arm64. No install hooks or
+for Linux glibc and Windows on x64 and arm64. No install hooks or
 runtime downloads are required.
 
 ## Install
 
-Configure your project's `.npmrc` with an environment variable reference.
+For a token-free install, use the pnpm command in the
+[preview release](https://github.com/eliasblume/rjest/releases) and commit
+the lockfile. Run `pnpm exec rjest --doctor` to check the installation.
+
+### GitHub Packages
+
+For registry installs, configure your project's `.npmrc` with an environment
+variable reference.
 
 ```ini
 @eliasblume:registry=https://npm.pkg.github.com

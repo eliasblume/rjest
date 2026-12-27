@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 
-const targets = ['linux-x64','linux-arm64','win32-x64','win32-arm64','darwin-x64','darwin-arm64'];
+const targets = ['linux-x64','linux-arm64','win32-x64','win32-arm64'];
 const root = path.resolve(__dirname, '..');
 const out = path.join(__dirname, 'package');
 const platform = process.argv[2];
