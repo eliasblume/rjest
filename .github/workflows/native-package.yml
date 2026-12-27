@@ -2,8 +2,8 @@ name: Native package
 on:
   push:
     branches: [distribution]
-    paths-ignore:
-      - '.github/workflows/native-package.yml'
+    paths:
+      - 'distribution/package/package.json'
   workflow_dispatch:
 
 permissions:
@@ -100,4 +100,5 @@ jobs:
         working-directory: distribution/package
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: pnpm publish ../eliasblume-rjest-*.tgz --no-git-checks --registry=https://npm.pkg.github.com --tag=latest
+        run: |
+          pnpm publish ../eliasblume-rjest-*.tgz --no-git-checks --registry=https://npm.pkg.github.com --tag=latest
