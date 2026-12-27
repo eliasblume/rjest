@@ -23,6 +23,11 @@ const data = invoke('--ci','--config','jest.config.cjs','--runInBand','--coverag
 assert.equal(data.num_passed_tests,1);
 assert.equal(data.success,true);
 assert.equal(Object.keys(JSON.parse(fs.readFileSync('coverage/coverage-final.json'))).length,1);
+// Accessing stdin can make the worker pipe nonblocking on Linux. Force
+// a transform reply and a test result larger than a typical pipe buffer.
+fs.writeFileSync('large.ts', "export const message: string = '" + 'x'.repeat(160000) + "';");
+fs.writeFileSync('sample.test.ts', "void process.stdin; const {message} = require('./large'); test(message,()=>expect(message.length).toBe(160000));");
+assert.equal(invoke('--ci','--runInBand','--json').num_passed_tests,1);
 if (process.platform === 'win32') {
   delete process.env.CI;
   assert.equal(invoke('--runInBand','--json').num_passed_tests,1);

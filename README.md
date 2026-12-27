@@ -9,7 +9,7 @@ The [preview releases](https://github.com/eliasblume/rjest/releases) provide
 versioned tarballs. No GitHub token, install hook or Rust toolchain is required.
 
 ```sh
-pnpm add -D https://github.com/eliasblume/rjest/releases/download/0.1.3-native.1/eliasblume-rjest-0.1.3-native.1.tgz
+pnpm add -D https://github.com/eliasblume/rjest/releases/download/0.1.3-native.2/eliasblume-rjest-0.1.3-native.2.tgz
 pnpm exec rjest --doctor
 pnpm exec rjest --runInBand
 ```
