@@ -3,7 +3,7 @@
 - Use the repository's existing pnpm scripts when available.
 - Install this package from public npm. If a previous `@eliasblume:registry`
   override routes it to GitHub Packages, check that scope before requesting credentials.
-- Run `pnpm exec rjest --doctor` to check the platform, CLI and Jest dependency.
+- Run `pnpm exec rjest --doctor` to check the platform, worker and runtime dependencies.
 - Start with `pnpm exec rjest --runTestsByPath path/to/file.test.ts --json`.
   Add `-t pattern` for one test. Use `--config path` for a non-default config.
 - Use `pnpm exec rjest --ci --json` for a noninteractive full run.
@@ -12,5 +12,5 @@
   can exit with a diagnostic on stderr and no JSON.
 - Preserve skips and report errors. Avoid snapshot updates or disabling
   coverage to make a run pass.
-- Recheck suspected compatibility differences with the local Jest binary.
+- If Jest is installed, recheck suspected compatibility differences with the local Jest binary.
   Never print registry tokens or include them in logs.

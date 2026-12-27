@@ -16,7 +16,7 @@ const project = createRequire(path.resolve('package.json'));
 const id = createHash('sha256').update(JSON.stringify([
   os.userInfo().username, fs.realpathSync.native('.'), __dirname, pkg.version,
 ])).digest('hex').slice(0, 20);
-const env = { ...process.env, RJEST_NATIVE_WORKER: '1', RJEST_FALLBACK: '0' };
+const env = { ...process.env, RJEST_FALLBACK: '0' };
 env.PATH = path.dirname(process.execPath) + path.delimiter + env.PATH;
 // A persistent Windows daemon can inherit the caller's redirected handles.
 // Closing it before returning lets buffered command runners observe EOF.
@@ -40,7 +40,14 @@ function main() {
     return 0;
   }
   if (args.includes('--fallback-to-jest') || /^(true|1|yes)$/i.test(process.env.RJEST_FALLBACK || '')) {
-    return run(process.execPath, [project.resolve('jest/bin/jest'), ...args.filter(a => a !== '--fallback-to-jest')]);
+    let fallback;
+    try {
+      fallback = project.resolve('jest/bin/jest');
+    } catch (error) {
+      if (error.code !== 'MODULE_NOT_FOUND') throw error;
+      throw Error('Explicit fallback needs a local Jest install. Run pnpm add -D jest to enable it.');
+    }
+    return run(process.execPath, [fallback, ...args.filter(a => a !== '--fallback-to-jest')]);
   }
   if (process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime)
     throw Error('Linux builds require glibc. Use a glibc runner or --fallback-to-jest.');
@@ -52,12 +59,11 @@ function main() {
     }
   }
   if (args.includes('--doctor')) {
-    const version = project('jest/package.json').version;
-    if (!version.startsWith('30.')) throw Error('Install Jest 30 with pnpm add -D jest@30');
-    for (const file of ['load-config.js','native-worker.cjs','assertions.cjs','suite.cjs','modules.cjs','coverage.cjs'])
+    for (const dep of Object.keys(pkg.dependencies)) require.resolve(dep);
+    for (const file of ['load-config.js','worker.js','assertions.cjs','expect.cjs','mocks.cjs','timers.cjs','snapshots.cjs','suite.cjs','each.cjs','modules.cjs','coverage.cjs'])
       fs.accessSync(path.join(__dirname, 'crates/rjest-runtime/src', file));
     if (run(binary('jest'), ['--version'], 'ignore')) throw Error('Unable to run the native CLI');
-    console.log(JSON.stringify({version: pkg.version, target, node: process.version, jest: version, native: true}));
+    console.log(JSON.stringify({version: pkg.version, target, node: process.version, worker: 'worker.js', native: true}));
     return 0;
   }
   try {

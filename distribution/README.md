@@ -8,7 +8,7 @@ contributions on a separate branch based directly on upstream main.
 2. Push the change to `distribution`. The [package workflow](../.github/workflows/native-package.yml)
    builds the CLI and daemon on four hosted runners. Each job assembles
    a package for its own platform and installs the tarball with pnpm in a
-   disposable Jest 30 project. It checks diagnostics, TypeScript, coverage
+   disposable project without Jest. It checks diagnostics, TypeScript, coverage
    and the exit code for a failing assertion.
 3. When all platforms pass, the pack job assembles all four binary pairs
    and the shared runtime with pnpm. Only the publish job can request an

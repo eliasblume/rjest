@@ -14,7 +14,12 @@ assert.equal(archives.length,1);
 assert.match(archives[0],/^eliasblume-rjest-[a-zA-Z0-9.-]+\.tgz$/);
 pnpm(['add','--ignore-scripts','-D','./'+archives[0]]);
 const invoke = (...args) => JSON.parse(pnpm(['exec','rjest',...args]));
-console.log(invoke('--doctor'));
+const doctor = invoke('--doctor');
+assert.equal(doctor.worker, 'worker.js');
+for (const dep of ['jest','jest-mock','expect','jest-snapshot','@jest/fake-timers','jest-each']) {
+  assert.throws(() => require.resolve(dep), { code: 'MODULE_NOT_FOUND' });
+}
+console.log(doctor);
 assert.equal(pnpm(['exec','rjest','--version']), require('../package/package.json').version);
 fs.writeFileSync('jest.config.cjs',"module.exports={testMatch:['<rootDir>/*.test.ts'],coverageReporters:['json']};");
 fs.writeFileSync('value.ts','export const answer: number = 42;');
@@ -23,6 +28,19 @@ const data = invoke('--ci','--config','jest.config.cjs','--runInBand','--coverag
 assert.equal(data.num_passed_tests,1);
 assert.equal(data.success,true);
 assert.equal(Object.keys(JSON.parse(fs.readFileSync('coverage/coverage-final.json'))).length,1);
+fs.writeFileSync('sample.test.ts', `
+  test.each([1, 2])('delayed %i', async (value: number) => {
+    jest.useFakeTimers();
+    const fn = jest.fn().mockResolvedValue(value);
+    setTimeout(() => fn(value), 1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(fn).toHaveBeenCalledWith(value);
+    await expect(fn.mock.results[0].value).resolves.toBe(value);
+    expect('ok').toMatchInlineSnapshot('"ok"');
+    jest.useRealTimers();
+  });
+`);
+assert.equal(invoke('--ci','--runInBand','--json').num_passed_tests,2);
 // Accessing stdin can make the worker pipe nonblocking on Linux. Force
 // a transform reply and a test result larger than a typical pipe buffer.
 fs.writeFileSync('large.ts', "export const message: string = '" + 'x'.repeat(160000) + "';");

@@ -3,7 +3,7 @@
 Prebuilt rjest with the native SWC worker enabled. The only CLI name is
 `rjest`, so your existing `jest` command stays available. This is an
 independent preview based on [neul-labs/rjest](https://github.com/neul-labs/rjest).
-Use Node 24 and Jest 30. The package includes the CLI, daemon and runtime
+Use Node 24. The worker runs without a Jest installation. The package includes the CLI, daemon and runtime
 for Linux glibc and Windows on x64 and arm64. No install hooks or
 runtime downloads are required.
 
@@ -15,13 +15,12 @@ for this preview, remove its `@eliasblume:registry` override first. Keep
 credentials and scope settings for your other packages.
 
 ```sh
-pnpm add -D -E @eliasblume/rjest jest@30
+pnpm add -D -E @eliasblume/rjest
 pnpm exec rjest --doctor
 pnpm exec rjest
 ```
 
-To keep `pnpm test`, set the `test` script to `rjest`. Keep `jest` as a
-separate script while validating compatibility.
+To keep `pnpm test`, set the `test` script to `rjest`. Projects using Jest for comparisons or explicit fallback can keep it installed separately.
 
 ## Common commands
 
@@ -42,7 +41,7 @@ capturing output receive end-of-file promptly.
 Use `--daemon-restart` after changing environment variables.
 
 The native worker targets Node projects. For custom environments and
-unsupported transforms use `pnpm exec jest` or `--fallback-to-jest`.
+unsupported transforms install Jest separately with `pnpm add -D jest` and use `pnpm exec jest` or `--fallback-to-jest`.
 Coverage uses Istanbul before SWC and can differ from other providers.
 Use a separate full coverage job for whole-project thresholds. Shard
 assignments are deterministic within this runner and can differ from Jest.

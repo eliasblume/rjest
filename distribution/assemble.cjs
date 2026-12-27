@@ -9,9 +9,13 @@ const out = path.join(__dirname, 'package');
 const platform = process.argv[2];
 const runtime = 'crates/rjest-runtime/src';
 fs.mkdirSync(path.join(out, runtime), {recursive:true});
-for (const name of ['load-config.js','native-worker.cjs','assertions.cjs','suite.cjs','modules.cjs','coverage.cjs']) {
+assert.deepEqual(require('./package/package.json').dependencies,
+  require('../crates/rjest-runtime/package.json').dependencies);
+const files = ['load-config.js','worker.js','assertions.cjs','expect.cjs','mocks.cjs','timers.cjs','snapshots.cjs','suite.cjs','each.cjs','modules.cjs','coverage.cjs'];
+for (const name of files) {
   fs.copyFileSync(path.join(root,runtime,name), path.join(out,runtime,name));
 }
+assert.deepEqual(fs.readdirSync(path.join(out,runtime)).sort(), files.slice().sort());
 fs.copyFileSync(path.join(root,'LICENSE'), path.join(out,'LICENSE'));
 fs.chmodSync(path.join(out,'rjest.cjs'), 0o755);
 if (platform === 'all') {
