@@ -103,6 +103,7 @@ jobs:
   publish:
     needs: pack
     if: github.repository == 'eliasblume/rjest' && github.ref == 'refs/heads/distribution'
+    environment: npm-release
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

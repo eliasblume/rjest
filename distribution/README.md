@@ -14,8 +14,10 @@ contributions on a separate branch based directly on upstream main.
    and the shared runtime with pnpm. Only the publish job can request an
    OIDC token. It sends the archive to public npm with provenance using
    [trusted publishing](https://docs.npmjs.com/trusted-publishers/).
-   The npm package trusts `eliasblume/rjest` and `native-package.yml`.
-   Keep that filename in sync with npm if the workflow moves.
+   The npm package trusts `eliasblume/rjest`, `native-package.yml` and the
+   `npm-release` environment together. Keep the environment restricted to
+   the exact `distribution` branch, with no tag rules or admin bypass.
+   Never add a repository-wide npm token.
 4. The [release workflow](../.github/workflows/native-release.yml) downloads
    the registry archive, compares it byte for byte with the CI artifact,
    checks the file list and creates a prerelease with the package version
