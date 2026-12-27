@@ -1,5 +1,10 @@
 # AGENTS.md
 
+For projects consuming this fork, use the [pnpm command guide](distribution/package/AGENTS.md).
+The published CLI is `rjest`. Keep the stock Jest binary available for comparisons.
+For changes to the distribution, read [the release guide](distribution/README.md).
+Keep packaging changes on `distribution` so contributions to upstream stay independent.
+
 Guidance for coding agents (and humans) working on rjest, a Jest-compatible test runner written in Rust. The CLI binary is called `jest`; the daemon is `jestd`.
 
 ## Commands

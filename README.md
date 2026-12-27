@@ -1,4 +1,49 @@
-# rjest
+# rjest native preview
+
+This fork packages a native SWC worker for Jest 30 projects. Use Node 24
+on Linux with glibc, macOS or Windows, on x64 or arm64.
+
+## Install with pnpm
+
+The [preview releases](https://github.com/eliasblume/rjest/releases) provide
+versioned tarballs. No GitHub token, install hook or Rust toolchain is required.
+
+```sh
+pnpm add -D https://github.com/eliasblume/rjest/releases/download/0.1.3-native.1/eliasblume-rjest-0.1.3-native.1.tgz
+pnpm exec rjest --doctor
+pnpm exec rjest --runInBand
+```
+
+Commit the lockfile. The CLI is named `rjest`, so `pnpm exec jest` still
+runs the project's original Jest binary. Set `"test": "rjest"` in
+`package.json` to use `pnpm test`, or keep a separate script for the preview.
+The [registry package](distribution/package/README.md) is also available
+through GitHub Packages with authentication.
+
+## Local development and CI
+
+```sh
+pnpm exec rjest --runTestsByPath src/example.test.ts -t "handles empty input"
+pnpm exec rjest --watch
+pnpm exec rjest --ci --json
+pnpm exec rjest --ci --coverage --maxWorkers=3
+pnpm exec rjest --ci --config jest.config.js --shard=1/3
+```
+
+CI uses an isolated daemon for each command. Local sessions reuse a daemon
+per checkout and installed version. Run `pnpm exec rjest --daemon-stop`
+when finished. Use one project per coverage invocation and verify
+thresholds with this provider before switching CI. Custom environments
+and asynchronous asset transforms are outside the native worker's scope.
+
+- [Commands for coding agents](distribution/package/AGENTS.md)
+- [Configuration, coverage and limitations](crates/rjest-runtime/NATIVE.md)
+- [Build and release process](distribution/README.md)
+
+## Upstream project
+
+The original project's documentation follows. Its installers and benchmarks
+refer to the upstream distribution.
 
 [![Crates.io](https://img.shields.io/crates/v/jestd.svg)](https://crates.io/crates/jestd)
 [![npm](https://img.shields.io/npm/v/rjest-install.svg)](https://www.npmjs.com/package/rjest-install)
