@@ -638,12 +638,7 @@ impl Drop for WorkerPool {
 
 /// Find the worker script bundled with jestd
 pub fn find_worker_script() -> Result<PathBuf> {
-    let script =
-        if std::env::var_os("RJEST_NATIVE_WORKER").as_deref() == Some(std::ffi::OsStr::new("1")) {
-            "native-worker.cjs"
-        } else {
-            "worker.js"
-        };
+    let script = "worker.js";
     // Check relative to executable
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {

@@ -1,30 +1,21 @@
 'use strict';
 
-// Run with pnpm exec node <path-to-this-file> from a project with Jest installed.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const createAssertions = require('../crates/rjest-runtime/src/assertions.cjs');
-const { dependencies } = require('../crates/rjest-runtime/src/modules.cjs');
-const fromProject = dependencies(process.cwd());
-
-function open(testPath = __filename, updateSnapshot = false, projectRequire = fromProject) {
+function open(testPath = __filename, updateSnapshot = false) {
   return createAssertions({
     testPath,
     updateSnapshot,
-    projectRequire,
     globalObject: globalThis,
   });
 }
 
 test('ordinary assertions stay lightweight and assertion counts reset after failures', () => {
-  const loaded = [];
-  const a = open(undefined, false, (name) => {
-    loaded.push(name);
-    return fromProject(name);
-  });
+  const a = open();
   try {
     a.beforeTest('suite first');
     a.expect.assertions(2);
@@ -37,7 +28,9 @@ test('ordinary assertions stay lightweight and assertion counts reset after fail
     assert.throws(() => a.expect(1).toBe(2));
     a.afterTest();
     assert.equal(a.finish().matched, 0);
-    assert.deepEqual(loaded, ['expect']);
+    for (const module of ['mocks', 'timers', 'snapshots']) {
+      assert(!require.cache[require.resolve('../crates/rjest-runtime/src/' + module + '.cjs')]);
+    }
   } finally {
     a.dispose();
   }

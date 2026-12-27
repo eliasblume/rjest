@@ -26,7 +26,7 @@ test('worker retries transient pipe errors without losing partial frames', { tim
     }
   `);
   const child = spawn(process.execPath, [
-    '--require', preload, require.resolve('../crates/rjest-runtime/src/native-worker.cjs'),
+    '--require', preload, require.resolve('../crates/rjest-runtime/src/worker.js'),
   ], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
   t.after(() => {
     child.kill();
@@ -45,16 +45,28 @@ test('worker retries transient pipe errors without losing partial frames', { tim
 // Use a stand-in compiler to exercise the worker protocol independently of
 // the Rust build. These inputs deliberately contain no TypeScript syntax.
 test(
-  'the native worker isolates suites and reuses only unchanged code',
+  'the worker isolates suites and reuses only unchanged code',
   { timeout: 15000 },
   async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-'));
     const entry = path.join(dir, 'sample.test.ts');
     const helper = path.join(dir, 'value.ts');
     fs.writeFileSync(entry, '');
+    // Fail on resolution as well as loading. A developer checkout with a
+    // hoisted Jest install must exercise exactly the same worker as CI.
+    const guard = path.join(dir, 'guard.cjs');
+    fs.writeFileSync(guard, `
+      const Module = require('node:module');
+      const resolve = Module._resolveFilename;
+      Module._resolveFilename = function (id, ...args) {
+        if (/^(?:@jest\\/|jest(?:-|\\/|$)|expect(?:\\/|$)|pretty-format(?:\\/|$))/.test(id))
+          throw new Error('Unexpected Jest dependency: ' + id);
+        return resolve.call(this, id, ...args);
+      };
+    `);
     const child = spawn(
       process.execPath,
-      [require.resolve('../crates/rjest-runtime/src/native-worker.cjs')],
+      ['--require', guard, require.resolve('../crates/rjest-runtime/src/worker.js')],
       {
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'inherit'],
@@ -73,7 +85,7 @@ test(
         path: entry,
         code,
         config: {
-          root_dir: process.cwd(),
+          root_dir: dir,
           setup_files: [],
           setup_files_after_env: [],
           test_timeout: 2000,
@@ -92,6 +104,18 @@ test(
       }
     }
     fs.writeFileSync(helper, 'exports.answer = 7');
+    const standalone = await run(`
+      const { test, expect, jest: api } = require('@jest/globals');
+      test.each([1, 2])('round %i', async value => {
+        const fn = api.fn().mockResolvedValue(value);
+        await expect(fn()).resolves.toBe(value);
+        expect(fn).toHaveBeenCalledTimes(1);
+        expect('sample').toMatchInlineSnapshot('"sample"');
+      });
+    `);
+    assert.equal(standalone.passed, true, JSON.stringify(standalone.tests));
+    assert.deepEqual(standalone.tests.map((t) => t.name), ['round 1', 'round 2']);
+    assert.equal(standalone.snapshot_summary.matched, 2);
     const first = await run(`
     jest.mock('./value',()=>({answer:0}));
     test('factory',()=>{

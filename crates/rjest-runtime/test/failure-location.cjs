@@ -7,9 +7,8 @@ const test = require('node:test');
 
 test('failing assertions report their source location', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rjest-loc-'));
-  const worker = path.join(dir, 'worker.cjs');
-  fs.copyFileSync(path.join(__dirname, '../src/worker.js'), worker);
-  t.after(() => { fs.unlinkSync(worker); fs.rmdirSync(dir); });
+  const worker = require.resolve('../src/worker.js');
+  t.after(() => { fs.rmdirSync(dir); });
   const testPath = path.join(dir, 'loc.test.js');
   const request = {
     type: 'run',
@@ -22,6 +21,7 @@ test('failing assertions report their source location', (t) => {
     config: {},
   };
   const child = spawnSync(process.execPath, [worker], {
+    windowsHide: true,
     env: { ...process.env, NODE_PATH: '' },
     input: JSON.stringify(request) + '\n',
     encoding: 'utf8',

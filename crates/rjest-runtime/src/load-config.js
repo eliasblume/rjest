@@ -12,21 +12,6 @@ const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
 
 async function loadConfig(projectRoot, selected) {
-  // Preserve the installed Jest loader for the legacy worker.
-  if (!selected && process.env.RJEST_NATIVE_WORKER !== '1') {
-    try {
-      const { readConfig } = require('jest-config');
-      const { projectConfig, globalConfig } = await readConfig({}, projectRoot);
-      const result = normalizeConfig(projectConfig, globalConfig, projectRoot);
-      result.configFiles = [
-        projectConfig.configPath,
-        path.join(projectRoot, 'package.json'),
-      ].filter(Boolean);
-      return result;
-    } catch {
-      // Projects without jest-config can use the built-in loader below.
-    }
-  }
   const candidates = ['js', 'ts', 'mjs', 'cjs', 'cts', 'mts', 'json'].map((ext) =>
     path.join(projectRoot, 'jest.config.' + ext),
   );
@@ -52,10 +37,7 @@ async function loadConfig(projectRoot, selected) {
     config = JSON.parse(fs.readFileSync(pkg, 'utf8')).jest ?? {};
   }
   const normalized = normalizeConfig(config, config, file ? path.dirname(file) : projectRoot);
-  if (
-    process.env.RJEST_NATIVE_WORKER === '1' &&
-    !['node', 'jest-environment-node'].includes(normalized.testEnvironment)
-  )
+  if (!['node', 'jest-environment-node'].includes(normalized.testEnvironment))
     throw new Error('Unsupported native test environment: ' + normalized.testEnvironment);
   normalized.configFiles = [
     ...new Set([

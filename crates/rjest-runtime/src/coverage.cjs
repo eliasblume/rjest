@@ -1,15 +1,30 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { dependencies } = require('./modules.cjs');
+const picomatch = require('picomatch');
 
 const variable = '__rjestCoverage__';
 const slash = (file) => file.split(path.sep).join('/');
 const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
-function collector(config, load) {
-  const { globsToMatcher } = load('jest-util');
-  const { createInstrumenter } = load('istanbul-lib-instrument');
+// Apply globs in order so a later positive pattern can re-include an excluded file.
+function globsToMatcher(globs) {
+  const rules = globs.map((glob) => {
+    const { negated } = picomatch.scan(glob);
+    return { negated, matches: picomatch(glob, { dot: true }) };
+  });
+  const allNegative = rules.length > 0 && rules.every((rule) => rule.negated);
+  return (name) => {
+    let selected = allNegative;
+    for (const { negated, matches } of rules) {
+      if (matches(name) !== negated) selected = !negated;
+    }
+    return selected;
+  };
+}
+
+function collector(config) {
+  const { createInstrumenter } = require('istanbul-lib-instrument');
   const root = config.rootDir;
   const patterns = config.collectCoverageFrom || [];
   const selected = globsToMatcher(patterns.map((p) => p.replace('<rootDir>/', '')));
@@ -58,10 +73,10 @@ function collector(config, load) {
 // Keep compiled functions for this run only. Each suite gets fresh counters.
 // Persist each location map once per worker, then append only counter values.
 let run;
-function start(dir, load) {
+function start(dir) {
   if (run?.dir !== dir) {
     const config = read(path.join(dir, 'config.json'));
-    run = { dir, ...collector(config, load), functions: new Map(), written: new Set() };
+    run = { dir, ...collector(config), functions: new Map(), written: new Set() };
   }
   const old = Object.getOwnPropertyDescriptor(globalThis, variable);
   const counts = Object.create(null);
@@ -96,11 +111,10 @@ function start(dir, load) {
   };
 }
 
-function checkThresholds(map, config, load) {
+function checkThresholds(map, config) {
   const thresholds = config.coverageThreshold;
   if (!thresholds) return;
-  const { globsToMatcher } = load('jest-util');
-  const { createCoverageMap } = load('istanbul-lib-coverage');
+  const { createCoverageMap } = require('istanbul-lib-coverage');
   const remaining = new Set(map.files());
   function check(name, files, limits) {
     if (!files.length) throw Error('No coverage data for ' + name);
@@ -151,8 +165,7 @@ function checkThresholds(map, config, load) {
 
 async function report(dir) {
   const config = read(path.join(dir, 'config.json'));
-  const load = dependencies(config.rootDir);
-  const map = load('istanbul-lib-coverage').createCoverageMap({});
+  const map = require('istanbul-lib-coverage').createCoverageMap({});
   const { createInterface } = require('node:readline');
   for (const file of fs.readdirSync(dir).filter((name) => name.endsWith('.jsonl'))) {
     const lines = createInterface({
@@ -171,7 +184,7 @@ async function report(dir) {
   }
   // Instrument missing files without evaluating application code.
   if (config.collectCoverageFrom?.length) {
-    const { includes, instrument } = collector(config, load);
+    const { includes, instrument } = collector(config);
     const seen = new Set(map.files());
     function visit(dir) {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -187,16 +200,16 @@ async function report(dir) {
     }
     visit(config.rootDir);
   }
-  const context = load('istanbul-lib-report').createContext({
+  const context = require('istanbul-lib-report').createContext({
     dir: config.coverageDirectory,
     coverageMap: map,
   });
-  const reports = load('istanbul-reports');
+  const reports = require('istanbul-reports');
   for (const entry of config.coverageReporters) {
     const [name, options] = Array.isArray(entry) ? entry : [entry];
     reports.create(name, options).execute(context);
   }
-  checkThresholds(map, config, load);
+  checkThresholds(map, config);
 }
 
 module.exports = { start };

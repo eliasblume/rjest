@@ -22,7 +22,6 @@ test(
       fs.writeFileSync(path.join(root, file), body);
     };
     write('package.json', '{}');
-    fs.symlinkSync(path.resolve('node_modules'), path.join(root, 'node_modules'), 'junction');
     const options = {
       cwd: root,
       windowsHide: true,
@@ -30,7 +29,6 @@ test(
       env: {
         ...process.env,
         CI: '',
-        RJEST_NATIVE_WORKER: '1',
         RJEST_FALLBACK: '0',
         RJEST_SOCKET:
           process.platform === 'win32'

@@ -8,8 +8,7 @@ const test = require('node:test');
 test('a warm worker uses the new code of an edited TypeScript module', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rjest-transform-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const worker = path.join(dir, 'worker.cjs');
-  fs.copyFileSync(path.join(__dirname, '../src/worker.js'), worker);
+  const worker = require.resolve('../src/worker.js');
   const module = path.join(dir, 'answer.ts');
   // Both versions start with the same lines; only line 5 differs.
   const source = (value) =>
@@ -20,18 +19,25 @@ test('a warm worker uses the new code of an edited TypeScript module', (t) => {
   const run = (name, code) =>
     JSON.stringify({ type: 'run', path: path.join(dir, name), code, config: {} }) + '\n';
   const child = spawnSync(process.execPath, [worker], {
-    // Without npx on the PATH the worker strips types itself, which is enough here.
+    // The test inputs are valid JS. Supply the two compiler responses in order.
+    windowsHide: true,
     env: { ...process.env, NODE_PATH: '', PATH: '' },
     input:
       run(
         'first.test.js',
-        `test('old', () => expect(require('./answer').value).toBe(1));
-        require('fs').writeFileSync(${JSON.stringify(module)}, ${JSON.stringify(source(2))});`
-      ) + run('second.test.js', `test('new', () => expect(require('./answer').value).toBe(2));`),
+        `test('old', () => {
+          expect(require('./answer').value).toBe(1);
+          require('fs').writeFileSync(${JSON.stringify(module)}, ${JSON.stringify(source(2))});
+        });`
+      ) + JSON.stringify({code: source(1)}) + '\n' +
+      run('second.test.js', `test('new', () => expect(require('./answer').value).toBe(2));`) +
+      JSON.stringify({code: source(2)}) + '\n',
     encoding: 'utf8',
   });
   assert.equal(child.status, 0, child.stderr);
-  const results = child.stdout.trim().split('\n').map((line) => JSON.parse(line));
+  const replies = child.stdout.trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(replies.map((r) => r.type), ['transform', 'result', 'transform', 'result']);
+  const results = replies.filter((r) => r.type === 'result');
   assert.deepEqual(
     results.map((result) => result.tests.map((t) => [t.name, t.status, t.error?.message])),
     [[['old', 'passed', undefined]], [['new', 'passed', undefined]]]

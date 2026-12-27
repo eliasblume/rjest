@@ -1166,10 +1166,6 @@ async fn execute_single_project_tests(
     worker_config.worker_limit = max_workers;
     worker_config.ci = request.flags.ci;
     let coverage = if request.flags.coverage || config.collect_coverage {
-        anyhow::ensure!(
-            find_worker_script()?.ends_with("native-worker.cjs"),
-            "Coverage requires RJEST_NATIVE_WORKER=1 on the daemon"
-        );
         let dir = tempfile::tempdir()?;
         std::fs::write(
             dir.path().join("config.json"),

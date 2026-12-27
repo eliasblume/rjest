@@ -1,10 +1,9 @@
 'use strict';
 
-// Run with pnpm exec node <path-to-this-file> from a project with Jest installed.
+// Run with pnpm exec node --test tests/suite.cjs.
 const assert = require('node:assert/strict');
 const check = require('node:test');
 const createSuite = require('../crates/rjest-runtime/src/suite.cjs');
-const { dependencies } = require('../crates/rjest-runtime/src/modules.cjs');
 
 check(
   'collection precedes execution, hooks surround each test and callbacks see its full name',
@@ -256,7 +255,7 @@ check('empty and invalid collections fail explicitly', async () => {
 });
 
 check('each formats tables, preserves arguments and handles done and modifiers', async () => {
-  const suite = createSuite({ projectRequire: dependencies(process.cwd()) });
+  const suite = createSuite({});
   const { describe, it } = suite.globals;
   const rows = Object.freeze([Object.freeze(['x', 2])]);
   const seen = [];
@@ -282,4 +281,158 @@ check('each formats tables, preserves arguments and handles done and modifiers',
     ],
   );
   assert.deepEqual(seen, [['group', 'x', 2], 3]);
+});
+
+check('each formats positional values and reserves index and escaped tokens', async () => {
+  const suite = createSuite({});
+  const { test } = suite.globals;
+  const row = ['%i', '2', '3.25px', '07px', { ok: true }, [1], [1], { z: [1], a: 'x' }];
+  test.each([row])('%%s %s %d %f %i %j %o %O %p %% %# %$ %s', (...args) => {
+    assert.deepEqual(args, row);
+  });
+  test.each([['a', 'extra'], ['b']])('%#/%$ %s', () => {});
+  test.each([[]])('%%# %%$ %$ %# %s', (...args) => assert.deepEqual(args, []));
+  test.each([[1, 2]])('%# %# %$ %$ %s', () => {});
+  test.each([1])(function named() {}, () => {});
+  test.each([1])(123, () => {});
+  const results = await suite.run();
+  assert.deepEqual(results.map((t) => t.name), [
+    '%s %i 2 3.25 7 {"ok":true} [ 1, [length]: 1 ] [ 1 ] {"a": "x", "z": [Array]} % 0 1 %s',
+    '0/1 a',
+    '1/2 b',
+    '%# %$ 1 0 %s',
+    '0 %# 1 %$ 1 2',
+    'named',
+    '123',
+  ]);
+  assert.ok(results.every((t) => t.status === 'passed'));
+});
+
+check('each passes mixed rows as single values and prints shallow and circular data', async () => {
+  const suite = createSuite({});
+  const circular = {};
+  circular.self = circular;
+  const rows = [
+    null, undefined, true, -0, 4n, 'a"b', [1, { n: 1 }], circular,
+    new Map([['a', 1]]), new Set([1, 2]), new Date(0), /ab/i, function sample() {},
+  ];
+  const seen = [];
+  suite.globals.test.each(rows)('%p', (...args) => {
+    seen.push(args);
+  });
+  assert.deepEqual((await suite.run()).map((t) => t.name), [
+    'null', 'undefined', 'true', '-0', '4n', '"a\\"b"', '[1, [Object]]', '{"self": [Circular]}',
+    'Map {"a" => 1}', 'Set {1, 2}', '1970-01-01T00:00:00.000Z', '/ab/i', '[Function sample]',
+  ]);
+  assert.deepEqual(seen, rows.map((value) => [value]));
+});
+
+check('object titles resolve own paths, fall back to parents and respect printf mode', async () => {
+  const suite = createSuite({});
+  const { test } = suite.globals;
+  const row = Object.assign(Object.create({ inherited: 1 }), {
+    name: 'red', data: { x: [4, 5] }, empty: null, enabled: false,
+  });
+  test.each([row])(
+    '$# $name $data.x.0 $data.y $empty.z $enabled $inherited $unknown %%s %$',
+    (value) => assert.equal(value, row),
+  );
+  test.each([{ a: 2 }])('$a %# %$ %j', () => {});
+  const results = await suite.run();
+  assert.deepEqual(results.map((t) => t.name), [
+    '0 red 4 {"x": [Array]} null false $inherited $unknown %s %$',
+    '$a 0 1 {"a":2}',
+  ]);
+  assert.ok(results.every((t) => t.status === 'passed'));
+});
+
+check('tagged describe and test tables honor focus, skip and callback arity', async () => {
+  const suite = createSuite({});
+  const { test, describe, xdescribe, fit, xtest } = suite.globals;
+  const seen = [];
+  const never = () => assert.fail();
+  xdescribe.each([1])('skip %i', () => fit.each([2])('nested %i', never));
+  test.each(['other'])('%s', never);
+  describe.only.each`
+    label  | meta
+    ${'A'} | ${{ id: 1 }}
+    ${'B'} | ${{ id: 2 }}
+  `('$# $label $meta.id', ({ label }, extra) => {
+    assert.equal(extra, undefined);
+    test.each`
+      color  | value
+      ${'red'} | ${42}
+    `('$color $value %% %#', (row, done) => {
+      seen.push([label, row]);
+      setImmediate(done);
+    });
+    xtest.each([1])('ignored %i', never);
+  });
+  assert.deepEqual((await suite.run()).map((t) => [t.name, t.status]), [
+    ['skip 1 nested 2', 'skipped'],
+    ['other', 'skipped'],
+    ['0 A 1 red 42 %% %#', 'passed'],
+    ['0 A 1 ignored 1', 'skipped'],
+    ['1 B 2 red 42 %% %#', 'passed'],
+    ['1 B 2 ignored 1', 'skipped'],
+  ]);
+  assert.deepEqual(seen, [
+    ['A', { color: 'red', value: 42 }],
+    ['B', { color: 'red', value: 42 }],
+  ]);
+});
+
+check('each propagates per-row failures, promise returns and callback deadlines', async () => {
+  const suite = createSuite({});
+  const { test } = suite.globals;
+  test.each([[1], [2, 3]])('row %#', (n, next) => {
+    if (n === 1) next(new Error('row failed'));
+    else assert.equal(next, 3);
+  });
+  test.each([1])('mixed', async (value, done) => done());
+  test.each([1])('timeout', (value, done) => {}, 8);
+  test.each([1])('promise', async () => {
+    throw new Error('rejected');
+  });
+  const results = await suite.run();
+  assert.match(results[0].error.message, /row failed/);
+  assert.equal(results[1].status, 'passed');
+  assert.match(results[2].error.message, /taking done/);
+  assert.match(results[3].error.message, /timeout of 8 ms/);
+  assert.match(results[4].error.message, /rejected/);
+});
+
+check('bad tables register one failure without partially collecting their rows', async () => {
+  const suite = createSuite({});
+  const { test, describe } = suite.globals;
+  const never = () => assert.fail();
+  assert.throws(() => describe.each([])('empty group', never), /empty Array/);
+  assert.throws(() => test.each([1])({}, never), /Invalid first argument/);
+  test.each([])('empty', never);
+  test.each(null)('invalid', never);
+  test.each``('empty tag', never);
+  test.each`a | b`('no cells', never);
+  test.each`bad header
+    ${1}`('bad headings', never);
+  test.each`
+    a | b | c
+    ${1}
+  `('short row', never);
+  test.each([1])('missing callback');
+  test.each([1, 2n])('json %j', never);
+  test.skip.each([])('skipped', never);
+  test('valid', () => {});
+  const results = await suite.run();
+  const failures = [
+    /empty Array/, /Array or Tagged Template Literal/, /empty Tagged Template Literal/,
+    /no data/, /headings do not conform/, /Missing 2 arguments/, /requires a function/, /BigInt/,
+  ];
+  failures.forEach((pattern, i) => {
+    assert.equal(results[i].status, 'failed');
+    assert.match(results[i].error.message, pattern);
+  });
+  assert.equal(results[7].name, 'json %j');
+  assert.equal(results[8].status, 'skipped');
+  assert.equal(results[9].status, 'passed');
+  assert.equal(results.length, 10);
 });

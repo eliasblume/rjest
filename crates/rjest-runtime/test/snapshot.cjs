@@ -8,9 +8,7 @@ const test = require('node:test');
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rjest-snap-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  // Use the standalone worker's built-in snapshot matcher even in a checkout with expect installed.
-  const worker = path.join(dir, 'worker.cjs');
-  fs.copyFileSync(path.join(__dirname, '../src/worker.js'), worker);
+  const worker = require.resolve('../src/worker.js');
   const file = path.join(dir, 'demo.test.js');
   const snapshot = path.join(dir, '__snapshots__', 'demo.test.js.snap');
   function run(value, update = false, title = 'code') {
@@ -21,7 +19,8 @@ function fixture(t) {
       config: { update_snapshots: update },
     };
     const child = spawnSync(process.execPath, [worker], {
-      env: { ...process.env, CI: 'true', NODE_PATH: '' },
+      windowsHide: true,
+    env: { ...process.env, CI: 'true', NODE_PATH: '' },
       input: JSON.stringify(request) + '\n',
       encoding: 'utf8',
     });
@@ -48,7 +47,8 @@ test('snapshot keys retain their literal backslashes', (t) => {
   const title = 'UNC \\\\share';
   const text = 'path\\file \${name}';
   assert.equal(run(text, true, title).snapshot_summary.added, 1);
-  assert.ok(read().includes('exports[`UNC \\\\share 1`]'));
+  // Both key and value use the escaped template literal form written by Jest.
+  assert.ok(read().includes('exports[`UNC ' + '\\\\'.repeat(2) + 'share 1`]'));
   assert.equal(run(text, false, title).snapshot_summary.matched, 1);
   assert.equal(run(text, false, 'UNC \\share').passed, false);
 });
