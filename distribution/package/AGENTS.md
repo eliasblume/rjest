@@ -1,6 +1,9 @@
 # Running tests with rjest
 
 - Use the repository's existing pnpm scripts when available.
+- For registry authentication errors, follow the
+  [user setup guide](https://github.com/eliasblume/rjest/blob/distribution/distribution/GITHUB-PACKAGES.md).
+  Leave browser approval to the user. Never print tokens or run the token helper directly.
 - Run `pnpm exec rjest --doctor` to check the platform, CLI and Jest dependency.
 - Start with `pnpm exec rjest --runTestsByPath path/to/file.test.ts --json`.
   Add `-t pattern` for one test. Use `--config path` for a non-default config.

@@ -17,8 +17,9 @@ pnpm exec rjest --runInBand
 Commit the lockfile. The CLI is named `rjest`, so `pnpm exec jest` still
 runs the project's original Jest binary. Set `"test": "rjest"` in
 `package.json` to use `pnpm test`, or keep a separate script for the preview.
-The [registry package](distribution/package/README.md) is also available
-through GitHub Packages with authentication.
+For a version pin in `package.json`, use the
+[GitHub Packages setup guide](distribution/GITHUB-PACKAGES.md). It includes
+one-time browser sign-in instructions and a prompt for your coding agent.
 
 ## Local development and CI
 

@@ -15,8 +15,11 @@ the lockfile. Run `pnpm exec rjest --doctor` to check the installation.
 
 ### GitHub Packages
 
-For registry installs, configure your project's `.npmrc` with an environment
-variable reference.
+For local development, follow the
+[pnpm setup guide](https://github.com/eliasblume/rjest/blob/distribution/distribution/GITHUB-PACKAGES.md).
+It supports GitHub CLI browser sign-in and preserves existing credentials.
+
+For CI using an environment variable, configure the registry during installation.
 
 ```ini
 @eliasblume:registry=https://npm.pkg.github.com
