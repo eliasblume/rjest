@@ -1,0 +1,65 @@
+#!/usr/bin/env node
+'use strict';
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { createRequire } = require('node:module');
+const { spawnSync } = require('node:child_process');
+const pkg = require('./package.json');
+const args = process.argv.slice(2);
+const win = process.platform === 'win32';
+const target = process.platform + '-' + process.arch;
+const folder = path.join(__dirname, 'bin', target);
+const binary = name => path.join(folder, name + (win ? '.exe' : ''));
+const project = createRequire(path.resolve('package.json'));
+const id = createHash('sha256').update(JSON.stringify([
+  os.userInfo().username, fs.realpathSync.native('.'), __dirname, pkg.version,
+])).digest('hex').slice(0, 20);
+const env = { ...process.env, RJEST_NATIVE_WORKER: '1', RJEST_FALLBACK: '0' };
+env.PATH = path.dirname(process.execPath) + path.delimiter + env.PATH;
+const temporary = !env.RJEST_SOCKET && (args.includes('--ci') || /^(1|true)$/i.test(env.CI || '')) &&
+  !args.some(arg => arg.startsWith('--daemon-') || ['--help','--version','--doctor'].includes(arg));
+const key = 'rjest-' + id + (temporary ? '-' + process.pid : '');
+env.RJEST_SOCKET ||= win ? '\\\\.\\pipe\\' + key : path.join(os.tmpdir(), key + '.sock');
+env.RJEST_CACHE_DIR ||= path.join(os.tmpdir(), key);
+const run = (exe, argv, stdio = 'inherit') => {
+  const result = spawnSync(exe, argv, { stdio, env, windowsHide: true });
+  if (result.error) throw result.error;
+  return result.status ?? 1;
+};
+
+function main() {
+  if (args.includes('--fallback-to-jest') || /^(true|1|yes)$/i.test(process.env.RJEST_FALLBACK || '')) {
+    return run(process.execPath, [project.resolve('jest/bin/jest'), ...args.filter(a => a !== '--fallback-to-jest')]);
+  }
+  if (process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime)
+    throw Error('Linux builds require glibc. Use a glibc runner or --fallback-to-jest.');
+  for (const name of ['jest','jestd']) {
+    const file = binary(name);
+    if (!fs.existsSync(file)) throw Error('Missing binary for ' + target + '. Check the installed package.');
+    if (!win) {
+      try { fs.accessSync(file, fs.constants.X_OK); } catch { fs.chmodSync(file, 0o755); }
+    }
+  }
+  if (args.includes('--doctor')) {
+    const version = project('jest/package.json').version;
+    if (!version.startsWith('30.')) throw Error('Install Jest 30 with pnpm add -D jest@30');
+    for (const file of ['load-config.js','native-worker.cjs','assertions.cjs','suite.cjs','modules.cjs','coverage.cjs'])
+      fs.accessSync(path.join(__dirname, 'crates/rjest-runtime/src', file));
+    if (run(binary('jest'), ['--version'], 'ignore')) throw Error('Unable to run the native CLI');
+    console.log(JSON.stringify({version: pkg.version, target, node: process.version, jest: version, native: true}));
+    return 0;
+  }
+  try {
+    return run(binary('jest'), args);
+  } finally {
+    if (temporary) run(binary('jest'), ['--daemon-stop'], 'ignore');
+  }
+}
+try {
+  process.exitCode = main();
+} catch (error) {
+  console.error('rjest:', error.message);
+  process.exitCode = 1;
+}

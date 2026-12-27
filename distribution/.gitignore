@@ -1,0 +1,8 @@
+package/bin/
+package/crates/
+package/LICENSE
+*.tgz
+smoke/coverage/
+smoke/*.ts
+smoke/jest.config.cjs
+smoke/pnpm-lock.yaml

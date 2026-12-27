@@ -1,0 +1,40 @@
+{
+  "name": "@eliasblume/rjest",
+  "version": "0.1.3-native.1",
+  "description": "Prebuilt rjest with a native SWC worker for Node test suites",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/eliasblume/rjest.git",
+    "directory": "distribution/package"
+  },
+  "homepage": "https://github.com/eliasblume/rjest/tree/distribution/distribution",
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "bin": {
+    "rjest": "./rjest.cjs"
+  },
+  "files": [
+    "rjest.cjs",
+    "bin/",
+    "crates/rjest-runtime/src/",
+    "LICENSE",
+    "AGENTS.md"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "os": [
+    "linux",
+    "win32",
+    "darwin"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
+  "peerDependencies": {
+    "jest": "^30.0.0"
+  }
+}
