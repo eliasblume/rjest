@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       resume:
-        description: Optional previous build run with all but Apple Silicon complete
+        description: Optional failed run to retest five builds and cross-compile Apple Silicon on Intel
         type: string
         required: false
 
@@ -24,7 +24,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.resume && '[{"os":"macos-26","platform":"darwin-arm64","arch":"arm64"}]' || '[{"os":"ubuntu-22.04","platform":"linux-x64","arch":"x64"},{"os":"ubuntu-22.04-arm","platform":"linux-arm64","arch":"arm64"},{"os":"windows-2022","platform":"win32-x64","arch":"x64"},{"os":"windows-11-arm","platform":"win32-arm64","arch":"arm64"},{"os":"macos-15-intel","platform":"darwin-x64","arch":"x64"},{"os":"macos-26","platform":"darwin-arm64","arch":"arm64"}]') }}
+        include:
+          - { os: ubuntu-22.04, platform: linux-x64, arch: x64 }
+          - { os: ubuntu-22.04-arm, platform: linux-arm64, arch: arm64 }
+          - { os: windows-2022, platform: win32-x64, arch: x64 }
+          - { os: windows-11-arm, platform: win32-arm64, arch: arm64 }
+          - { os: macos-15-intel, platform: darwin-x64, arch: x64 }
+          - os: ${{ inputs.resume && 'macos-15-intel' || 'macos-26' }}
+            platform: darwin-arm64
+            arch: ${{ inputs.resume && 'x64' || 'arm64' }}
+    permissions:
+      contents: read
+      actions: read
     name: Build and test ${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
@@ -46,14 +57,57 @@ jobs:
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
           version: '10.28.2'
+      - name: Validate reusable artifacts
+        if: inputs.resume && matrix.platform != 'darwin-arm64'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREVIOUS: ${{ inputs.resume }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PREVIOUS" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PREVIOUS" > previous.json
+          jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name == $repo and .head_branch == "distribution" and .path == ".github/workflows/native-package.yml" and .event == "push" and (.conclusion == "cancelled" or .conclusion == "failure")' previous.json
+          sha=$(jq -er .head_sha previous.json)
+          gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$GITHUB_SHA" > changes.json
+          jq -e '.status == "ahead" and (.files | length < 300) and all(.files[]; (.filename | startswith(".github/workflows/")) or .filename == "README.md" or .filename == "AGENTS.md" or (.filename | startswith("distribution/")))' changes.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PREVIOUS/jobs" > jobs.json
+          for platform in linux-x64 linux-arm64 win32-x64 win32-arm64 darwin-x64; do
+            jq -e --arg name "Build and test $platform" 'any(.jobs[]; .name == $name and .conclusion == "success")' jobs.json
+          done
+      - name: Fetch previously tested binaries
+        if: inputs.resume && matrix.platform != 'darwin-arm64'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.resume }}
+          name: ${{ matrix.platform }}
+          path: target/release
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        if: "!inputs.resume || matrix.platform == 'darwin-arm64'"
         with:
           toolchain: stable
+      - name: Cross-compile and verify Apple Silicon binaries on Intel
+        if: inputs.resume && matrix.platform == 'darwin-arm64'
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin -p rjest-cli -p jestd
+          mkdir -p distribution/package/bin/darwin-arm64
+          for name in jest jestd; do
+            binary="target/aarch64-apple-darwin/release/$name"
+            lipo -verify_arch arm64 "$binary"
+            codesign --verify "$binary"
+            cp "$binary" distribution/package/bin/darwin-arm64/
+          done
       - name: Build matching CLI and daemon
+        if: "!inputs.resume"
         run: cargo build --release --locked -p rjest-cli -p jestd
       - name: Assemble package for this platform
+        if: "!inputs.resume || matrix.platform != 'darwin-arm64'"
         run: node distribution/assemble.cjs ${{ matrix.platform }}
       - name: Exercise the packaged binaries with a disposable project
+        if: "!inputs.resume || matrix.platform != 'darwin-arm64'"
         working-directory: distribution/smoke
         run: |
           pnpm install --ignore-scripts --no-frozen-lockfile
@@ -86,30 +140,6 @@ jobs:
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
           version: '10.28.2'
-      - name: Validate reusable artifacts
-        if: inputs.resume
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PREVIOUS: ${{ inputs.resume }}
-        run: |
-          set -euo pipefail
-          [[ "$PREVIOUS" =~ ^[0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PREVIOUS" > previous.json
-          jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name == $repo and .head_branch == "distribution" and .path == ".github/workflows/native-package.yml" and .event == "push" and (.conclusion == "cancelled" or .conclusion == "failure")' previous.json
-          sha=$(jq -er .head_sha previous.json)
-          gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$GITHUB_SHA" > changes.json
-          jq -e '.status == "ahead" and (.files | length < 300) and all(.files[]; (.filename | startswith(".github/workflows/")) or .filename == "README.md" or .filename == "AGENTS.md" or .filename == "distribution/README.md")' changes.json
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PREVIOUS/jobs" > jobs.json
-          for platform in linux-x64 linux-arm64 win32-x64 win32-arm64 darwin-x64; do
-            jq -e --arg name "Build and test $platform" 'any(.jobs[]; .name == $name and .conclusion == "success")' jobs.json
-          done
-      - name: Reuse the five successful builds
-        if: inputs.resume
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: ${{ inputs.resume }}
-          path: distribution/package/bin
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           path: distribution/package/bin
@@ -120,6 +150,13 @@ jobs:
         run: |
           pnpm pack --pack-destination ..
           tar -tvzf ../eliasblume-rjest-*.tgz
+          sha256sum ../eliasblume-rjest-*.tgz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: preview-package
+          path: distribution/eliasblume-rjest-*.tgz
+          if-no-files-found: error
+          retention-days: 7
       - name: Publish to GitHub Packages
         working-directory: distribution/package
         env:
