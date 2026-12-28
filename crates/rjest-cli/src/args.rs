@@ -69,6 +69,13 @@ pub struct Args {
     ])]
     pub lazy_imports: bool,
 
+    /// Run independent cases in one file across workers (setup repeats per worker)
+    #[arg(long = "parallelTests", conflicts_with_all = [
+        "run_in_band", "watch", "watch_all", "coverage", "update_snapshots",
+        "fallback_to_jest", "shard", "only_changed", "find_related_tests"
+    ])]
+    pub parallel_tests: bool,
+
     /// Display individual test results
     #[arg(long)]
     pub verbose: bool,
@@ -188,6 +195,7 @@ impl Args {
             run_in_band: self.run_in_band,
             run_tests_by_path: self.run_tests_by_path,
             lazy_imports: self.lazy_imports,
+            parallel_tests: self.parallel_tests,
             test_path_ignore_patterns: self.test_path_ignore_patterns.clone(),
             watch: self.watch || self.watch_all,
             watch_all: self.watch_all,
@@ -227,6 +235,26 @@ fn parse_shard(value: &str) -> Result<(usize, usize), String> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn parallel_cases_are_explicit_and_compatible_with_sessions() {
+        assert!(!parse(&[]).to_run_flags().parallel_tests);
+        assert!(
+            parse(&["--session", "--parallelTests", "-w", "2"])
+                .to_run_flags()
+                .parallel_tests
+        );
+        for flag in [
+            "--runInBand",
+            "--watch",
+            "--coverage",
+            "-u",
+            "--fallback-to-jest",
+            "--shard=1/2",
+        ] {
+            assert!(Args::try_parse_from(["jest", "--parallelTests", flag]).is_err());
+        }
+    }
 
     #[test]
     fn lazy_imports_are_opt_in_and_only_for_local_checks() {

@@ -13,6 +13,7 @@ use crate::transform::{Preload, TransformResult, Transformer, PRELOAD_LIMIT};
 use indexmap::IndexMap;
 use rjest_protocol::{WorkerHealth, WorkerState};
 
+mod cases;
 mod scheduler;
 
 // Keep the original lifetime for large workers and older runtimes without
@@ -50,6 +51,8 @@ struct RunRequest<'a> {
     path: String,
     code: &'a str,
     config: &'a WorkerConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parallel_worker: Option<usize>,
     lazy_imports: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     learn: Option<usize>,
@@ -238,6 +241,7 @@ impl Worker {
         transform: &TransformResult,
         config: &WorkerConfig,
         transformer: &Transformer,
+        mut registration: Option<cases::Registration>,
     ) -> Result<TestFileResult> {
         // Ensure worker is alive before running
         self.ensure_alive()?;
@@ -248,7 +252,8 @@ impl Worker {
         self.last_activity = Instant::now();
 
         let entry = &transform.original_path;
-        let learn = self.tests_run == 0
+        let learn = registration.is_none()
+            && self.tests_run == 0
             && config.coverage_dir.is_none()
             && std::env::var("RJEST_EXPERIMENTAL_PRELOAD").as_deref() == Ok("1");
         let request = RunRequest {
@@ -259,6 +264,7 @@ impl Worker {
                 .as_deref()
                 .context("Missing compiled test code")?,
             config,
+            parallel_worker: registration.as_ref().map(|r| r.index),
             learn: learn.then_some(PRELOAD_LIMIT),
             lazy_imports: transformer.lazy_imports(),
             preload: if learn {
@@ -283,6 +289,14 @@ impl Worker {
             line.clear();
             anyhow::ensure!(reader.read_line(&mut line)? > 0, "Worker closed its pipe");
             let message: serde_json::Value = serde_json::from_str(&line)?;
+            if message["type"] == "cases" {
+                let assignment = registration
+                    .take()
+                    .context("Unexpected case registration")?
+                    .assign(&message["cases"]);
+                write_frame(stdin, &mut frame, &assignment)?;
+                continue;
+            }
             if message["type"] != "transform" {
                 break message;
             }
@@ -420,6 +434,7 @@ pub(crate) fn bail_reached(bail: u32, failed_suites: u32) -> bool {
 
 /// Pool of worker processes with parallel execution support
 pub struct WorkerPool {
+    case_history: cases::History,
     /// Workers wrapped in `Arc<Mutex>` for thread-safe access
     workers: Vec<Arc<Mutex<Worker>>>,
     /// Maximum number of workers allowed (for defensive bounds checking)
@@ -450,6 +465,7 @@ impl WorkerPool {
         );
 
         let mut pool = Self {
+            case_history: Default::default(),
             workers: Vec::with_capacity(effective_workers),
             max_workers: effective_workers,
             worker_script,
@@ -552,7 +568,7 @@ impl WorkerPool {
             let mut worker = worker_arc
                 .lock()
                 .map_err(|e| anyhow::anyhow!("Worker lock poisoned: {}", e))?;
-            worker.run_test(transform, config, transformer)
+            worker.run_test(transform, config, transformer, None)
         } else {
             anyhow::bail!("No workers available")
         }
@@ -616,7 +632,7 @@ impl WorkerPool {
             transforms.iter().collect(),
             num_workers,
             |worker_index, transform: &TransformResult| match workers[worker_index].lock() {
-                Ok(mut worker) => worker.run_test(transform, config, transformer),
+                Ok(mut worker) => worker.run_test(transform, config, transformer, None),
                 Err(e) => Err(anyhow::anyhow!("Worker lock poisoned: {}", e)),
             },
             || {

@@ -15,12 +15,17 @@ if (require.main !== module) {
   return;
 }
 
-function openSession({ cwd = process.cwd(), config, lazyImports = false, fileCache } = {}) {
+function openSession({ cwd = process.cwd(), config, lazyImports = false, fileCache,
+  parallelTests = false, maxWorkers } = {}) {
   const { spawn } = require('node:child_process');
   const { createInterface } = require('node:readline');
   if (typeof lazyImports !== 'boolean' || (fileCache !== undefined && typeof fileCache !== 'boolean'))
     throw new TypeError('lazyImports and fileCache must be booleans');
-  const argv = [__filename, '--session', '--runInBand'];
+  if (typeof parallelTests !== 'boolean') throw new TypeError('parallelTests must be a boolean');
+  if (maxWorkers !== undefined && (!parallelTests || !Number.isInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 16))
+    throw new TypeError('maxWorkers requires parallelTests and a worker count from 1 to 16');
+  const argv = [__filename, '--session', parallelTests ? '--parallelTests' : '--runInBand'];
+  if (maxWorkers !== undefined) argv.push('--maxWorkers', String(maxWorkers));
   if (lazyImports) argv.push('--lazyImports');
   if (config) argv.push('--config', config);
   const child = spawn(process.execPath, argv, {
@@ -123,6 +128,7 @@ function main() {
     return 0;
   }
   if (args.includes('--fallback-to-jest') || /^(true|1|yes)$/i.test(process.env.RJEST_FALLBACK || '')) {
+    if (args.includes('--parallelTests')) throw Error('Parallel tests require the native runner.');
     if (args.includes('--session')) throw Error('Sessions require the native runner.');
     if (args.includes('--lazyImports')) throw Error('Lazy imports require the native runner.');
     let fallback;

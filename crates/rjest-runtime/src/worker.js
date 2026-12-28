@@ -119,7 +119,7 @@ function location(stack, file) {
   return null;
 }
 
-async function run({ path, code, config = {}, learn, preload, lazy_imports }) {
+async function run({ path, code, config = {}, learn, preload, lazy_imports, parallel_worker }) {
   const dependencies = learn ? new Set() : undefined;
   const start = performance.now();
   const env = process.env;
@@ -144,6 +144,7 @@ async function run({ path, code, config = {}, learn, preload, lazy_imports }) {
   }
   try {
     process.env = suiteEnvironment();
+    if (parallel_worker != null) process.env.JEST_WORKER_ID = String(parallel_worker + 1);
     config = { root_dir: require('node:path').dirname(path), setup_files: [], setup_files_after_env: [], ...config };
     if (config.ci) process.env.CI = 'true';
     if (config.coverage_dir)
@@ -155,6 +156,12 @@ async function run({ path, code, config = {}, learn, preload, lazy_imports }) {
     });
     const { expect, jest } = assertions;
     const suite = createSuite({
+      partition: parallel_worker == null ? undefined : cases => {
+        send({ type: 'cases', cases });
+        const indices = receive();
+        if (!Array.isArray(indices)) throw new Error('Parallel test registration cancelled');
+        return new Set(indices);
+      },
       testNamePattern: config.test_name_pattern,
       testTimeout: config.test_timeout,
       beforeTest(name, legacyName) {

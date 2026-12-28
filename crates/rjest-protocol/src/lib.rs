@@ -134,6 +134,9 @@ pub struct RunFlags {
     /// Local development only. Changes the timing of relative imports.
     #[serde(default)]
     pub lazy_imports: bool,
+    /// Explicit opt-in for independent cases within one test file.
+    #[serde(default)]
+    pub parallel_tests: bool,
     #[serde(default)]
     pub test_path_ignore_patterns: Vec<String>,
     /// Watch mode - re-run on file changes

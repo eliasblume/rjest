@@ -211,6 +211,7 @@ impl DaemonState {
         config: &WorkerConfig,
         bail: u32,
         transformer: &Transformer,
+        parallel: bool,
     ) -> Vec<Option<Result<crate::worker::TestFileResult>>> {
         let mut pool = match self.worker_pool.lock() {
             Ok(pool) => pool,
@@ -223,6 +224,10 @@ impl DaemonState {
         };
 
         if let Some(ref mut p) = *pool {
+            if parallel && transforms.len() == 1 && config.worker_limit > 1 && p.worker_count() > 1
+            {
+                return vec![Some(p.run_parallel(&transforms[0], config, transformer))];
+            }
             p.run_tests(transforms, config, bail, transformer)
         } else {
             vec![Some(Err(anyhow::anyhow!("No worker pool available")))]
@@ -659,6 +664,10 @@ async fn execute_tests(request: &RunRequest, state: &Arc<DaemonState>) -> Result
     // Check for multi-project configuration (Arc derefs to JestConfig automatically)
     if let Some(ref projects) = config.projects {
         if !projects.is_empty() {
+            anyhow::ensure!(
+                !request.flags.parallel_tests,
+                "--parallelTests requires a single project. Select a project config explicitly."
+            );
             anyhow::ensure!(
                 !request.flags.coverage && !config.collect_coverage,
                 "Coverage requires one project per invocation"
@@ -1255,6 +1264,16 @@ async fn execute_single_project_tests(
         });
     }
 
+    let parallel = request.flags.parallel_tests;
+    if parallel {
+        anyhow::ensure!(
+            test_files.len() == 1 && request.flags.find_related_tests.is_empty(),
+            "--parallelTests requires one independent test file"
+        );
+        anyhow::ensure!(!request.flags.run_in_band && !request.flags.coverage &&
+            !config.collect_coverage && !request.flags.update_snapshots,
+            "--parallelTests cannot be combined with serial execution, coverage or snapshot updates");
+    }
     // Transform test files in parallel
     let (transforms, transform_errors) = transform_test_files(&transformer, &test_files);
 
@@ -1284,7 +1303,11 @@ async fn execute_single_project_tests(
     } else {
         None
     };
-    state.ensure_pool(max_workers.min(transforms.len()))?;
+    state.ensure_pool(if parallel {
+        max_workers
+    } else {
+        max_workers.min(transforms.len())
+    })?;
 
     // Files that failed to transform count as failed suites towards bail
     let bail = effective_bail(request.flags.bail, config.bail);
@@ -1299,7 +1322,13 @@ async fn execute_single_project_tests(
         } else {
             0
         };
-        state.run_tests_with_pool(&transforms, &worker_config, remaining_bail, &transformer)
+        state.run_tests_with_pool(
+            &transforms,
+            &worker_config,
+            remaining_bail,
+            &transformer,
+            parallel,
+        )
     };
 
     // Aggregate results using shared helper

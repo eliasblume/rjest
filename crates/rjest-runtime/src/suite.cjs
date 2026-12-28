@@ -70,6 +70,7 @@ function block(name, mode) {
 }
 
 module.exports = function createSuite({
+  partition,
   testNamePattern,
   testTimeout = 5000,
   beforeTest,
@@ -77,6 +78,7 @@ module.exports = function createSuite({
 }) {
   const pattern = testNamePattern ? new RegExp(testNamePattern, 'i') : null;
   const root = block('');
+  const cases = partition ? [] : undefined;
   const results = [];
   let current = root;
   let started = false;
@@ -111,7 +113,9 @@ module.exports = function createSuite({
       }
 
       if (kind === 'test') {
-        current.children.push({ name, legacyName, fn, timeout, kind, mode });
+        const item = { name, legacyName, fn, timeout, kind, mode };
+        current.children.push(item);
+        cases?.push(item);
         if (current.mode !== 'skip' && (mode === 'only' || (!mode && current.mode === 'only'))) {
           focused = true;
         }
@@ -178,6 +182,15 @@ module.exports = function createSuite({
       } else {
         group.active = true;
       }
+    }
+  }
+
+  // Don't run hooks in a group with no assigned cases on this worker.
+  function refreshActive(group) {
+    group.active = false;
+    for (const child of group.children) {
+      if (child.children) refreshActive(child);
+      if (child.children ? child.active : !child.status) group.active = true;
     }
   }
 
@@ -249,6 +262,13 @@ module.exports = function createSuite({
       return [result('Test suite', [error], performance.now())];
     }
     select(root);
+    if (cases) {
+      const selected = partition(cases.map(({ name, status }) => [name, status ?? 'run']));
+      cases.forEach((item, index) => {
+        if (!item.status && !selected.has(index)) item.status = 'skipped';
+      });
+      refreshActive(root);
+    }
     await runBlock(root);
     return results;
   }

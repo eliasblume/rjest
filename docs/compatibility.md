@@ -56,6 +56,7 @@
 | `--json` | 1 | **Done** | Output results as JSON |
 | `--machine` | 1 | Planned | Structured output for AI agents |
 | `--session` | — | Native | Read exact or related test selections from stdin and stream one JSON reply per line |
+| `--parallelTests` | — | Experimental | Distribute independent cases from one file across the native worker pool |
 | `--lazyImports` | — | Experimental | Defer local bound imports until first use during development |
 | `--config`, `-c` | 1 | **Done** | Path to config file |
 | `--fallback-to-jest` | 1 | Planned | Force upstream Jest |
@@ -91,6 +92,27 @@ Closing stdin ends the session. Exit status is 1 if any request failed.
 The CLI checks for the daemon on every request, so it can wake an idle daemon
 without replaying an interrupted run. Tests execute again with fresh local
 module exports. Start a new session to change the environment or project.
+
+## Parallel cases in one file
+
+Use `pnpm exec jest --parallelTests --maxWorkers=4 --runTestsByPath src/math.test.ts`
+for a CPU-heavy file whose tests are independent. In a session use
+`--session --parallelTests` and send one path per request. A name filter
+can narrow the selection. Normal file-level scheduling stays unchanged.
+
+Each worker loads the file and setup modules. The daemon checks the ordered
+names and selection states before assigning cases. Each active group runs
+its suite hooks on each participating worker. Identical names stay together
+for snapshot numbering. Results merge in registration order. Successful
+runs teach the daemon case durations for the same path and selection.
+The history is bounded and disappears on daemon shutdown.
+
+Use ordinary execution for shared mutable state, external resources, unstable
+test registration and order-dependent tests. Registration differences fail
+the run without replay. Coverage, snapshot updates, multi-project runs,
+related-test searches, watch mode and `--runInBand` require ordinary execution.
+The existing pool cap applies (four by default, configurable through
+`RJEST_MAX_WORKERS` up to 16). Extra workers increase memory usage.
 
 ## Timing-aware sharding
 

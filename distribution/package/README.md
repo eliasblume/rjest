@@ -65,10 +65,24 @@ In a shell, use `pnpm exec rjest --session --runInBand` and send one test path
 per line. Each line gets one JSON reply. Close stdin when finished. An earlier
 failure still sets exit status 1 even if the last run passed.
 
-Two experimental session options are off by default. `fileCache: true` checks
+The experimental session options are off by default. `fileCache: true` checks
 file metadata instead of rereading stable files. Use it only on local filesystems
 with reliable change timestamps. `lazyImports: true` can defer or skip side
 effects and import errors. Recheck with ordinary imports before committing.
+
+## Independent tests in a heavy file
+
+Use `pnpm exec rjest --parallelTests --runTestsByPath src/math.test.ts`
+or `rjest.openSession({ parallelTests: true, maxWorkers: 4 })` with
+`await tests.run('src/math.test.ts')`. Send one file per request.
+The daemon splits cases across its existing workers and learns their
+durations on successful runs. The pool limit defaults to four. To allow
+more workers set `RJEST_MAX_WORKERS` before launch and pass `--maxWorkers`.
+
+Use this only for independent tests. Each worker loads setup and the file,
+and runs suite hooks for its assigned cases. Shared ports, databases,
+mutable fixtures or order dependencies can change outcomes. Use ordinary
+execution for coverage, snapshot updates, watch and related tests.
 
 ## Compatibility
 

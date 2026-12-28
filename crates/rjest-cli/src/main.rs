@@ -42,8 +42,11 @@ fn main() -> Result<()> {
     if args.fallback_to_jest || fallback_requested(std::env::var("RJEST_FALLBACK").ok().as_deref())
     {
         anyhow::ensure!(
-            args.shard_timings.is_empty() && args.write_timings.is_none() && !args.lazy_imports,
-            "Suite timings and lazy imports require the native runner"
+            args.shard_timings.is_empty()
+                && args.write_timings.is_none()
+                && !args.lazy_imports
+                && !args.parallel_tests,
+            "Suite timings, parallel tests and lazy imports require the native runner"
         );
         return fallback::run_upstream_jest(&args);
     }

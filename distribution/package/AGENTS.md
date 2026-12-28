@@ -6,6 +6,10 @@
 - Run `pnpm exec rjest --doctor` to check the platform, worker and runtime dependencies.
 - Start with `pnpm exec rjest --runTestsByPath path/to/file.test.ts --json`.
   Add `-t pattern` for one test. Use `--config path` for a non-default config.
+- For one slow file with independent cases, add `--parallelTests` or use
+  `openSession({ parallelTests: true, maxWorkers: 4 })`. Each worker reruns
+  setup and active suite hooks. Keep ordinary execution for shared state,
+  databases, coverage and snapshot updates. Omit `--runInBand` in parallel mode.
 - For repeated edits, keep `pnpm exec rjest --session --runInBand` open.
   Write a test file path and a newline to stdin. Read one JSON line per run.
   Multiple paths and name filters use `{"paths":["example.test.ts"],"testNamePattern":"adds"}`.

@@ -5,6 +5,32 @@ const { openSession } = require('@eliasblume/rjest/rjest.cjs');
 
 async function check() {
   process.env.RJEST_IDLE_TIMEOUT_SECS = '5';
+  assert.throws(() => openSession({parallelTests: true, maxWorkers: 0}), /maxWorkers/);
+  assert.throws(() => openSession({parallelTests: 1}), /parallelTests/);
+  const split = openSession({parallelTests: true, maxWorkers: 2});
+  try {
+    fs.writeFileSync('split.test.ts', [
+      "const fs = require('node:fs');",
+      "test.each([1, 2, 3, 4])('case %i', n => {",
+      "  fs.appendFileSync('lane-' + process.env.JEST_WORKER_ID, String(n));",
+      "  expect(n).toBeGreaterThan(0);",
+      "});",
+      "test.skip('later', () => {});",
+      "test.todo('eventually');",
+    ].join('\n'));
+    const all = await split.run('split.test.ts');
+    assert.equal(all.num_passed_suites, 1, JSON.stringify(all));
+    assert.equal(all.num_passed_tests, 4);
+    assert.equal(all.num_todo_tests, 1);
+    assert.equal(all.num_skipped_tests, 1);
+    assert.equal(fs.readFileSync('lane-1', 'utf8'), '13');
+    assert.equal(fs.readFileSync('lane-2', 'utf8'), '24');
+    assert.equal((await split.run('split.test.ts', '^case 3$')).num_passed_tests, 1);
+  } finally {
+    const status = await split.close();
+    for (const file of ['split.test.ts', 'lane-1', 'lane-2']) fs.rmSync(file, {force:true});
+    assert.equal(status, 0);
+  }
   fs.writeFileSync('state.ts', 'export const seen: string[] = [];');
   fs.writeFileSync('register.ts', "import { seen } from './state'; seen.push('register');");
   fs.writeFileSync('deferred.ts', "import { seen } from './state'; seen.push('import'); export const n = 1;");

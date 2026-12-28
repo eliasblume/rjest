@@ -11,6 +11,65 @@ const { createInterface } = require('node:readline');
 const bin = process.env.RJEST_BIN_DIR || path.resolve(__dirname, '../target/release');
 const exe = (name) => path.join(bin, name + (process.platform === 'win32' ? '.exe' : ''));
 
+test('parallel cases register consistently, run once and merge in order', {timeout: 60000}, t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'rjest-cases-'));
+  const options = {
+    cwd, encoding: 'utf8', windowsHide: true, timeout: 15000,
+    env: {
+      ...process.env, CI: '', RJEST_FALLBACK: '0', RJEST_MAX_WORKERS: '2',
+      RJEST_SOCKET: process.platform === 'win32'
+        ? '\\\\.\\pipe\\' + path.basename(cwd) : path.join(cwd, 'cases.sock'),
+      RJEST_CACHE_DIR: path.join(cwd, 'cache'),
+    },
+  };
+  const write = code => fs.writeFileSync(path.join(cwd, 'cases.test.js'), code);
+  const cli = (...args) => spawnSync(exe('jest'), args, options);
+  t.after(() => {
+    cli('--daemon-stop');
+    fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  fs.writeFileSync(path.join(cwd, 'package.json'), '{}');
+  const run = (status, ...args) => {
+    const r = cli('--parallelTests', '--maxWorkers=2', '--json', ...args, '--runTestsByPath', 'cases.test.js');
+    assert.equal(r.status, status, String(r.error || '') + r.stderr + r.stdout);
+    const data = JSON.parse(r.stdout);
+    assert.equal(data.success, status === 0);
+    assert.equal(data.test_results.length, 1);
+    return data.test_results[0].tests;
+  };
+  const body = "const fs=require('node:fs');const log=s=>fs.appendFileSync('events-'+process.env.JEST_WORKER_ID,s);";
+  write(body + [
+    "beforeAll(()=>log('A'));afterAll(()=>log('Z'));",
+    "beforeEach(()=>log('b'));afterEach(()=>log('e'));",
+    "test('duplicate',()=>log('1'));",
+    "describe('nested',()=>{beforeAll(()=>log('N'));test('bad',()=>{log('2');expect(2).toBe(1)})});",
+    "test.skip('skip',()=>log('!'));test.todo('later');",
+    "test('duplicate',()=>log('3'));",
+  ].join('\n'));
+  const rows = run(1);
+  assert.deepEqual(rows.map(t=>t.status), ['passed','failed','skipped','todo','passed']);
+  assert.deepEqual(rows.map(t=>t.name), ['duplicate','nested bad','skip','later','duplicate']);
+  const events = n => fs.readFileSync(path.join(cwd, 'events-'+n), 'utf8');
+  assert.equal(events(1),'Ab1eb3eZ');
+  assert.equal(events(2),'ANb2eZ');
+  assert.deepEqual(run(0,'-t','duplicate').map(t=>t.status), ['passed','skipped','skipped','skipped','passed']);
+  assert.equal(events(2),'ANb2eZ');
+  write(body + "test('pid '+process.pid,()=>log('!'));");
+  assert.match(JSON.stringify(run(1)), /registered different tests/);
+  write(body + "if(process.env.JEST_WORKER_ID==='2')throw Error('load failed');test('ok',()=>log('!'));");
+  assert.match(JSON.stringify(run(1)), /load failed/);
+  assert.equal(events(1),'Ab1eb3eZAb1eb3eZ');
+  assert.equal(events(2),'ANb2eZ');
+  write("test.only('changed',()=>{});test('other',()=>{throw Error('unexpected')})");
+  assert.deepEqual(run(0).map(t=>t.status), ['passed','skipped']);
+  write("afterAll(()=>{throw Error('cleanup failed')});test('one',()=>{});test('two',()=>{})");
+  assert.match(JSON.stringify(run(1)), /cleanup failed/);
+  write("test('one',()=>process.exit(1));test('two',()=>{})");
+  assert.match(JSON.stringify(run(1)), /pipe|worker/i);
+  write("test('recovered',()=>{});");
+  assert.equal(run(0)[0].status, 'passed');
+});
+
 test('concurrent cold clients start one daemon and run each request once', { timeout: 30000 }, async (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'rjest-start-'));
   const options = {
