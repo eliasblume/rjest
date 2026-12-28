@@ -264,6 +264,11 @@ pub struct RunResponse {
 /// Results for a single test file
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TestFileResult {
+    /// File-level failures such as setup, module loading and afterAll.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suite_errors: Vec<TestError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_time_ms: Option<u64>,
     /// Absolute path to test file
     pub path: String,
     /// Whether this file passed
@@ -279,6 +284,9 @@ pub struct TestFileResult {
 /// Result for a single test case
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TestResult {
+    /// Describe names followed by the case title for the Jest JSON reporter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub titles: Vec<String>,
     /// Full test name including describe blocks
     pub name: String,
     /// Test status

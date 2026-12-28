@@ -48,9 +48,9 @@ fn owners(cases: &Cases, costs: &[u64], count: usize) -> Vec<usize> {
 
 fn diagnostic(result: &TestFileResult) -> &str {
     result
-        .tests
+        .suite_errors
         .iter()
-        .filter_map(|test| test.error.as_ref())
+        .chain(result.tests.iter().filter_map(|test| test.error.as_ref()))
         .map(|e| e.message.as_str())
         .find(|&msg| msg != "Parallel test registration cancelled")
         .unwrap_or("missing or inconsistent test results")
@@ -138,6 +138,8 @@ impl WorkerPool {
         })?;
 
         let mut combined = TestFileResult {
+            suite_errors: vec![],
+            start_time_ms: results.iter().filter_map(|r| r.start_time_ms).min(),
             path: transform.original_path.to_string_lossy().into_owned(),
             tests: Vec::with_capacity(cases.len()),
             passed: true,
@@ -152,6 +154,7 @@ impl WorkerPool {
                 diagnostic(&result)
             );
             combined.passed &= result.passed;
+            combined.suite_errors.extend(result.suite_errors);
             if let Some(s) = result.snapshot_summary {
                 let total = combined
                     .snapshot_summary

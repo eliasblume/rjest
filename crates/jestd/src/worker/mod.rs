@@ -11,7 +11,7 @@ use tracing::{debug, info, warn};
 use crate::config::{MapperTarget, TransformEntry};
 use crate::transform::{Preload, TransformResult, Transformer, PRELOAD_LIMIT};
 use indexmap::IndexMap;
-use rjest_protocol::{WorkerHealth, WorkerState};
+use rjest_protocol::{TestError, WorkerHealth, WorkerState};
 
 mod cases;
 mod scheduler;
@@ -98,6 +98,7 @@ fn read_reply(reader: &mut impl BufRead, buffer: &mut Vec<u8>) -> Result<serde_j
 /// Worker configuration passed to each test run
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkerConfig {
+    pub json_output: bool,
     pub root_dir: PathBuf,
     pub ci: bool,
     #[serde(skip)]
@@ -120,6 +121,9 @@ pub struct WorkerConfig {
 /// Result from running a test file
 #[derive(Debug, Clone, Deserialize)]
 pub struct TestFileResult {
+    #[serde(default)]
+    pub suite_errors: Vec<TestError>,
+    pub start_time_ms: Option<u64>,
     pub path: String,
     pub passed: bool,
     pub duration_ms: u64,
@@ -139,17 +143,12 @@ pub struct SnapshotSummary {
 /// Result from a single test
 #[derive(Debug, Clone, Deserialize)]
 pub struct TestResult {
+    #[serde(default)]
+    pub titles: Vec<String>,
     pub name: String,
     pub status: String,
     pub duration_ms: u64,
     pub error: Option<TestError>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct TestError {
-    pub message: String,
-    pub stack: Option<String>,
-    pub diff: Option<String>,
 }
 
 /// A single worker process running in its own thread
@@ -828,6 +827,7 @@ mod tests {
     #[test]
     fn test_worker_config_default_values() {
         let config = WorkerConfig {
+            json_output: false,
             root_dir: PathBuf::from("/test"),
             ci: false,
             worker_limit: 1,
@@ -852,6 +852,7 @@ mod tests {
     #[test]
     fn test_test_result_creation() {
         let result = TestResult {
+            titles: vec![],
             name: "test example".to_string(),
             status: "passed".to_string(),
             duration_ms: 100,
@@ -867,6 +868,8 @@ mod tests {
     #[test]
     fn test_test_file_result_creation() {
         let result = TestFileResult {
+            suite_errors: vec![],
+            start_time_ms: None,
             path: "test/example.test.ts".to_string(),
             passed: true,
             duration_ms: 500,
@@ -907,6 +910,7 @@ mod tests {
     #[test]
     fn test_test_error_creation() {
         let error = TestError {
+            location: None,
             message: "Expected 1 to equal 2".to_string(),
             stack: Some("at test (test/example.test.ts:10:5)".to_string()),
             diff: Some("  - Expected\n  + Received\n\n  1\n  2".to_string()),
@@ -920,6 +924,7 @@ mod tests {
     #[test]
     fn test_worker_config_with_test_pattern() {
         let config = WorkerConfig {
+            json_output: false,
             root_dir: PathBuf::from("/test"),
             ci: false,
             worker_limit: 1,

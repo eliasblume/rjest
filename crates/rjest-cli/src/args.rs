@@ -51,6 +51,10 @@ pub struct Args {
     #[arg(long)]
     pub json: bool,
 
+    /// Write the JSON report to a file instead of stdout
+    #[arg(long = "outputFile", requires = "json", conflicts_with_all = ["session","machine"])]
+    pub output_file: Option<std::path::PathBuf>,
+
     /// Machine-readable output optimized for AI agents
     #[arg(long)]
     pub machine: bool,

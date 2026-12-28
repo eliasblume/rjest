@@ -1,16 +1,31 @@
-use anyhow::Result;
-use rjest_protocol::{RunResponse, TestFileResult, TestResult, TestStatus};
+use anyhow::{Context, Result};
+use rjest_protocol::{RunResponse, TestError, TestFileResult, TestStatus};
 use std::io::IsTerminal;
 
 use crate::args::Args;
+mod jest;
 
 /// Render test results to stdout
 pub fn render(response: &RunResponse, args: &Args) -> Result<()> {
     if let Some(text) = &response.coverage_report {
         eprint!("{text}");
     }
-    if args.json || args.machine {
-        render_json(response)?;
+    if args.json {
+        let report = jest::report(response)?;
+        if let Some(path) = &args.output_file {
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("Creating {}", parent.display()))?;
+            }
+            std::fs::write(path, serde_json::to_vec(&report)?)
+                .with_context(|| format!("Writing {}", path.display()))?;
+        } else {
+            // Watch clients delimit successive pretty-printed reports at the
+            // closing brace on its own line.
+            println!("{report:#}");
+        }
+    } else if args.machine {
+        println!("{}", serde_json::to_string_pretty(response)?);
     } else {
         let style = Style::for_args(args, std::io::stdout().is_terminal());
         render_human(response, args.verbose, style)?;
@@ -65,12 +80,6 @@ impl Style {
     }
 }
 
-fn render_json(response: &RunResponse) -> Result<()> {
-    let json = serde_json::to_string_pretty(response)?;
-    println!("{}", json);
-    Ok(())
-}
-
 fn render_human(response: &RunResponse, verbose: bool, style: Style) -> Result<()> {
     // Print per-file results
     for file_result in &response.test_results {
@@ -89,12 +98,22 @@ fn render_human(response: &RunResponse, verbose: bool, style: Style) -> Result<(
         })
         .collect();
 
-    if !failures.is_empty() {
+    if !failures.is_empty()
+        || response
+            .test_results
+            .iter()
+            .any(|f| !f.suite_errors.is_empty())
+    {
         println!();
         println!("Failures:");
         println!();
+        for file in &response.test_results {
+            for error in &file.suite_errors {
+                print_failure(&file.path, "suite", Some(error), style);
+            }
+        }
         for (path, test) in failures {
-            print_failure(path, test, style);
+            print_failure(path, &test.name, test.error.as_ref(), style);
         }
     }
 
@@ -127,11 +146,11 @@ fn print_file_result(result: &TestFileResult, verbose: bool, style: Style) {
     }
 }
 
-fn print_failure(path: &str, test: &TestResult, style: Style) {
-    println!("  {}", style.red(format!("● {} > {}", path, test.name)));
+fn print_failure(path: &str, name: &str, error: Option<&TestError>, style: Style) {
+    println!("  {}", style.red(format!("● {} > {}", path, name)));
     println!();
 
-    if let Some(ref error) = test.error {
+    if let Some(error) = error {
         // Print error message
         for line in error.message.lines() {
             println!("    {}", line);

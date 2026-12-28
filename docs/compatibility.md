@@ -53,7 +53,8 @@
 | `--testPathPatterns` | 1 | **Done** | Repeatable path inclusion regex |
 | `--bail[=<n>]`, `-b` | 1 | **Done** | Stop scheduling test files after `n` failed suites (default 1); falls back to `bail` from the config |
 | `--maxWorkers`, `-w` | 1 | **Done** | Number of worker processes |
-| `--json` | 1 | **Done** | Output results as JSON |
+| `--json` | 1 | **Done** | Jest totals, suite and assertion results alongside the original rjest keys. Use `--machine` for native fields only. |
+| `--outputFile <file>` | 1 | **Done** | Write the `--json` report to a file, including on failure. Paths are relative to the invocation directory. |
 | `--machine` | 1 | Planned | Structured output for AI agents |
 | `--session` | — | Native | Read exact or related test selections from stdin and stream one JSON reply per line |
 | `--parallelTests` | — | Experimental | Distribute independent cases from one file across the native worker pool |

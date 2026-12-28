@@ -259,6 +259,9 @@ mod fallback {
         if args.json {
             cmd.arg("--json");
         }
+        if let Some(path) = &args.output_file {
+            cmd.arg("--outputFile").arg(path);
+        }
         if args.verbose {
             cmd.arg("--verbose");
         }
@@ -316,6 +319,8 @@ mod tests {
         for (path, name, ms) in [(&first, "a.ts", 43), (&second, "b.ts", 12)] {
             let mut response = empty_response(true);
             response.test_results.push(rjest_protocol::TestFileResult {
+                suite_errors: vec![],
+                start_time_ms: None,
                 path: root.join(name).to_string_lossy().into_owned(),
                 passed: true,
                 duration_ms: ms,

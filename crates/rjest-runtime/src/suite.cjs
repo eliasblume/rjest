@@ -75,9 +75,12 @@ module.exports = function createSuite({
   testTimeout = 5000,
   beforeTest,
   afterTest,
+  suiteErrors = [],
+  includeTitles = false,
 }) {
   const pattern = testNamePattern ? new RegExp(testNamePattern, 'i') : null;
   const root = block('');
+  if (includeTitles) root.titles = [];
   const cases = partition ? [] : undefined;
   const results = [];
   let current = root;
@@ -101,6 +104,9 @@ module.exports = function createSuite({
     function add(title, fn, timeout) {
       checkRegistration();
       const name = fullName(title);
+      const titles = includeTitles
+        ? current.titles.concat(current === root ? name : name.slice(current.name.length + 1))
+        : undefined;
       // Older rjest snapshots separate describe blocks with " > ". Build
       // the key from the tree since titles themselves can contain spaces.
       const legacyName = current === root
@@ -113,7 +119,7 @@ module.exports = function createSuite({
       }
 
       if (kind === 'test') {
-        const item = { name, legacyName, fn, timeout, kind, mode };
+        const item = { name, legacyName, titles, fn, timeout, kind, mode };
         current.children.push(item);
         cases?.push(item);
         if (current.mode !== 'skip' && (mode === 'only' || (!mode && current.mode === 'only'))) {
@@ -126,6 +132,7 @@ module.exports = function createSuite({
       const parent = current;
       current = block(name, parent.mode === 'skip' ? 'skip' : (mode ?? parent.mode));
       current.legacyName = legacyName;
+      current.titles = titles;
       parent.children.push(current);
       const previousCount = count;
       try {
@@ -222,7 +229,9 @@ module.exports = function createSuite({
     } catch (error) {
       errors.push(error);
     }
-    results.push(result(item.name, errors, start));
+    const outcome = result(item.name, errors, start);
+    if (item.titles) outcome.titles = item.titles;
+    results.push(outcome);
   }
 
   async function runBlock(group, setupErrors = [], before = [], after = []) {
@@ -236,6 +245,7 @@ module.exports = function createSuite({
       } else if (child.status) {
         results.push({
           name: child.name,
+          titles: child.titles,
           status: child.status,
           duration_ms: 0,
         });
@@ -246,11 +256,12 @@ module.exports = function createSuite({
 
     // afterAll runs outside any test. Report its failures even if every test passed.
     if (group.active && group.afterAll.length) {
-      const start = performance.now();
       const cleanup = [];
       await runHooks(group.afterAll, cleanup);
-      if (cleanup.length)
-        results.push(result(`${group.name} afterAll hook`.trim(), cleanup, start));
+      for (const error of cleanup) {
+        const label = `${group.name} afterAll hook`.trim();
+        suiteErrors.push({ message: `${label}: ${error?.message ?? error}`, stack: error?.stack });
+      }
     }
   }
 
@@ -258,8 +269,7 @@ module.exports = function createSuite({
     checkRegistration();
     started = true;
     if (!count) {
-      const error = new Error('Your test suite must contain at least one test.');
-      return [result('Test suite', [error], performance.now())];
+      throw new Error('Your test suite must contain at least one test.');
     }
     select(root);
     if (cases) {

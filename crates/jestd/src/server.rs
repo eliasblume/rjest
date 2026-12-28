@@ -605,6 +605,7 @@ fn create_worker_config(
     test_name_pattern: Option<String>,
 ) -> WorkerConfig {
     WorkerConfig {
+        json_output: false,
         root_dir: config.root_dir.clone(),
         ci: false,
         worker_limit: 1,
@@ -1292,6 +1293,7 @@ async fn execute_single_project_tests(
     );
     worker_config.worker_limit = max_workers;
     worker_config.ci = request.flags.ci;
+    worker_config.json_output = request.flags.json_output;
     let coverage = if request.flags.coverage || config.collect_coverage {
         let dir = tempfile::tempdir()?;
         std::fs::write(
@@ -1529,20 +1531,18 @@ impl AggregatedResults {
                 };
 
                 ProtoTestResult {
+                    titles: t.titles,
                     name: t.name,
                     status,
                     duration_ms: t.duration_ms,
-                    error: t.error.map(|e| ProtoTestError {
-                        message: e.message,
-                        stack: e.stack,
-                        diff: e.diff,
-                        location: None,
-                    }),
+                    error: t.error,
                 }
             })
             .collect();
 
         self.test_results.push(ProtoTestFileResult {
+            suite_errors: file_result.suite_errors,
+            start_time_ms: file_result.start_time_ms,
             path: file_result.path,
             passed: file_result.passed,
             duration_ms: file_result.duration_ms,
@@ -1551,7 +1551,7 @@ impl AggregatedResults {
         });
     }
 
-    /// Add a transform error as a failed test result
+    /// Transform errors fail the suite before any test has run.
     fn add_transform_error(&mut self, path: PathBuf, error_msg: String) {
         self.add_suite_error(path, "transform", error_msg);
     }
@@ -1562,16 +1562,13 @@ impl AggregatedResults {
             path: path.to_string_lossy().to_string(),
             passed: false,
             duration_ms: 0,
-            tests: vec![ProtoTestResult {
-                name: stage.to_string(),
-                status: TestStatus::Failed,
-                duration_ms: 0,
-                error: Some(ProtoTestError {
-                    message: error_msg,
-                    stack: None,
-                    diff: None,
-                    location: None,
-                }),
+            tests: vec![],
+            start_time_ms: None,
+            suite_errors: vec![ProtoTestError {
+                message: format!("{stage}: {error_msg}"),
+                stack: None,
+                diff: None,
+                location: None,
             }],
             console_output: None,
         });
@@ -1661,6 +1658,7 @@ mod tests {
 
     fn create_test_result(status: &str, duration_ms: u64) -> TestResult {
         TestResult {
+            titles: vec![],
             name: format!("test_{}", status),
             status: status.to_string(),
             duration_ms,
@@ -1673,6 +1671,8 @@ mod tests {
         tests: Vec<TestResult>,
     ) -> crate::worker::TestFileResult {
         crate::worker::TestFileResult {
+            suite_errors: vec![],
+            start_time_ms: None,
             path: "test/example.test.ts".to_string(),
             passed,
             duration_ms: 100,
@@ -1744,8 +1744,11 @@ mod tests {
         assert_eq!(aggregated.num_failed_suites, 1);
         assert_eq!(aggregated.test_results.len(), 1);
         assert!(!aggregated.test_results[0].passed);
-        assert_eq!(aggregated.test_results[0].tests.len(), 1);
-        assert_eq!(aggregated.test_results[0].tests[0].name, "transform");
+        assert!(aggregated.test_results[0].tests.is_empty());
+        assert_eq!(aggregated.num_failed_tests, 0);
+        assert!(aggregated.test_results[0].suite_errors[0]
+            .message
+            .starts_with("transform:"));
         assert!(!aggregated.success());
     }
 
@@ -1755,6 +1758,8 @@ mod tests {
 
         // Simulate a file with snapshots using worker::SnapshotSummary
         let file_result = crate::worker::TestFileResult {
+            suite_errors: vec![],
+            start_time_ms: None,
             path: "test/example.test.ts".to_string(),
             passed: true,
             duration_ms: 100,
@@ -1785,6 +1790,8 @@ mod tests {
     fn test_aggregated_results_all_test_statuses() {
         let mut aggregated = AggregatedResults::new();
         let file_result = crate::worker::TestFileResult {
+            suite_errors: vec![],
+            start_time_ms: None,
             path: "test/example.test.ts".to_string(),
             passed: true,
             duration_ms: 100,
@@ -1834,6 +1841,8 @@ mod tests {
         let mut aggregated = AggregatedResults::new();
 
         let file1 = crate::worker::TestFileResult {
+            suite_errors: vec![],
+            start_time_ms: None,
             path: "test/file1.test.ts".to_string(),
             passed: true,
             duration_ms: 50,
@@ -1847,6 +1856,8 @@ mod tests {
         };
 
         let file2 = crate::worker::TestFileResult {
+            suite_errors: vec![],
+            start_time_ms: None,
             path: "test/file2.test.ts".to_string(),
             passed: true,
             duration_ms: 60,

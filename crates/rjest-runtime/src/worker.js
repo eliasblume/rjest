@@ -137,13 +137,9 @@ async function run({ path, code, config = {}, learn, preload, lazy_imports, para
   process.on('rejectionHandled', handled);
   let assertions, snapshot_summary, coverage;
   let tests = [];
+  const suiteErrors = [];
   function failure(error) {
-    tests.push({
-      name: 'Suite execution',
-      status: 'failed',
-      duration_ms: 0,
-      error: { message: String(error?.message ?? error), stack: error?.stack },
-    });
+    suiteErrors.push({ message: String(error?.message ?? error), stack: error?.stack });
   }
   try {
     process.env = suiteEnvironment();
@@ -159,6 +155,8 @@ async function run({ path, code, config = {}, learn, preload, lazy_imports, para
     });
     const { expect, jest } = assertions;
     const suite = createSuite({
+      suiteErrors,
+      includeTitles: config.json_output,
       partition: parallel_worker == null ? undefined : cases => {
         send({ type: 'cases', cases });
         const indices = receive();
@@ -244,8 +242,10 @@ async function run({ path, code, config = {}, learn, preload, lazy_imports, para
     rss_bytes: residentBytes(),
     path,
     tests,
+    suite_errors: suiteErrors.length ? suiteErrors : undefined,
+    start_time_ms: Math.trunc(performance.timeOrigin + start),
     snapshot_summary,
-    passed: !tests.some((t) => t.status === 'failed'),
+    passed: !suiteErrors.length && !tests.some((t) => t.status === 'failed'),
     duration_ms: Math.round(performance.now() - start),
   };
 }

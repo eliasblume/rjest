@@ -29,14 +29,15 @@ test('parallel cases register consistently, run once and merge in order', {timeo
     fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   fs.writeFileSync(path.join(cwd, 'package.json'), '{}');
-  const run = (status, ...args) => {
+  const report = (status, ...args) => {
     const r = cli('--parallelTests', '--maxWorkers=2', '--json', ...args, '--runTestsByPath', 'cases.test.js');
     assert.equal(r.status, status, String(r.error || '') + r.stderr + r.stdout);
     const data = JSON.parse(r.stdout);
     assert.equal(data.success, status === 0);
     assert.equal(data.test_results.length, 1);
-    return data.test_results[0].tests;
+    return data;
   };
+  const run = (status, ...args) => report(status, ...args).test_results[0].tests;
   const body = "const fs=require('node:fs');const log=s=>fs.appendFileSync('events-'+process.env.JEST_WORKER_ID,s);";
   write(body + [
     "beforeAll(()=>log('A'));afterAll(()=>log('Z'));",
@@ -55,19 +56,47 @@ test('parallel cases register consistently, run once and merge in order', {timeo
   assert.deepEqual(run(0,'-t','duplicate').map(t=>t.status), ['passed','skipped','skipped','skipped','passed']);
   assert.equal(events(2),'ANb2eZ');
   write(body + "test('pid '+process.pid,()=>log('!'));");
-  assert.match(JSON.stringify(run(1)), /registered different tests/);
+  assert.match(report(1).testResults[0].message, /registered different tests/);
   write(body + "if(process.env.JEST_WORKER_ID==='2')throw Error('load failed');test('ok',()=>log('!'));");
-  assert.match(JSON.stringify(run(1)), /load failed/);
+  assert.match(report(1).testResults[0].message, /load failed/);
   assert.equal(events(1),'Ab1eb3eZAb1eb3eZ');
   assert.equal(events(2),'ANb2eZ');
   write("test.only('changed',()=>{});test('other',()=>{throw Error('unexpected')})");
   assert.deepEqual(run(0).map(t=>t.status), ['passed','skipped']);
   write("afterAll(()=>{throw Error('cleanup failed')});test('one',()=>{});test('two',()=>{})");
-  assert.match(JSON.stringify(run(1)), /cleanup failed/);
+  const cleanup = report(1);
+  assert.match(cleanup.testResults[0].message, /cleanup failed/);
+  assert.equal(cleanup.numPassedTests, 2);
+  assert.equal(cleanup.numFailedTests, 0);
+  assert.equal(cleanup.numFailedTestSuites, 1);
   write("test('one',()=>process.exit(1));test('two',()=>{})");
-  assert.match(JSON.stringify(run(1)), /pipe|worker/i);
+  assert.match(report(1).testResults[0].message, /pipe|worker/i);
   write("test('recovered',()=>{});");
   assert.equal(run(0)[0].status, 'passed');
+
+  write("throw new Error('module load failed')");
+  const loaded = cli('--json', '--outputFile', 'reports/results.json');
+  assert.equal(loaded.status, 1, loaded.stderr);
+  assert.equal(loaded.stdout, '');
+  const failed = JSON.parse(fs.readFileSync(path.join(cwd, 'reports/results.json')));
+  assert.equal(failed.numRuntimeErrorTestSuites, 1);
+  assert.equal(failed.numTotalTests, 0);
+  assert.deepEqual(failed.testResults[0].assertionResults, []);
+  assert.match(failed.testResults[0].message, /module load failed/);
+  assert.match(cli().stdout, /module load failed/);
+
+  write("describe('two words',()=>{test.skip('ignored',()=>{});test('expected failure',()=>{throw Error('assertion failed')})})");
+  const failedTest = JSON.parse(cli('--json').stdout);
+  const [skipped, assertion] = failedTest.testResults[0].assertionResults;
+  assert.equal(failedTest.num_failed_tests, 1);
+  assert.equal(failedTest.numFailedTests, 1);
+  assert.equal(failedTest.numPendingTests, 1);
+  assert.equal(skipped.status, 'pending');
+  assert.equal(assertion.fullName, 'two words expected failure');
+  assert.deepEqual(assertion.ancestorTitles, ['two words']);
+  assert.equal(assertion.title, 'expected failure');
+  assert.match(assertion.failureMessages[0], /assertion failed/);
+  assert.equal(JSON.parse(cli('--machine').stdout).testResults, undefined);
 });
 
 test('concurrent cold clients start one daemon and run each request once', { timeout: 30000 }, async (t) => {
