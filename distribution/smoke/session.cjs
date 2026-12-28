@@ -26,10 +26,12 @@ async function check() {
     const first = await normal.run('agent.test.ts');
     assert.equal(first.num_passed_tests, 2);
     assert.equal(first.test_results[0].tests[0].name, 'register,import');
-    const fast = await lazy.run('agent.test.ts');
+    const [fast, again] = await Promise.all([
+      lazy.run('agent.test.ts'),
+      normal.run('agent.test.ts'),
+    ]);
     assert.equal(fast.num_passed_tests, 2);
     assert.equal(fast.test_results[0].tests[0].name, 'register');
-    const again = await normal.run('agent.test.ts');
     assert.equal(again.test_results[0].tests[0].name, 'register,import');
     const before = fs.statSync('deferred.ts');
     const source = fs.readFileSync('deferred.ts', 'utf8');

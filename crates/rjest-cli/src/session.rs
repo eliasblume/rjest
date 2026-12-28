@@ -1,6 +1,6 @@
 //! One pnpm and CLI launch per edit loop. Each line is a new run, including
 //! normal config, discovery, transform and module invalidation checks.
-use crate::{client, daemon, Args};
+use crate::{client, Args};
 use anyhow::{bail, ensure, Result};
 use rjest_protocol::{Request, Response, RunRequest, RunResponse};
 use serde::Deserialize;
@@ -41,8 +41,7 @@ fn request(base: &RunRequest, line: &str) -> Result<RunRequest> {
 fn execute(run: RunRequest) -> Result<RunResponse> {
     // The daemon may have idled out between edits. Reconnect before sending
     // each run. Never replay a test batch after a transport failure.
-    daemon::ensure_running()?;
-    match client::send_request(Request::Run(run))? {
+    match client::Client::connect_or_start()?.send_request(Request::Run(run))? {
         Response::Run(response) => Ok(response),
         Response::Error(error) => bail!("{}", error.message),
         _ => bail!("Unexpected response from daemon"),

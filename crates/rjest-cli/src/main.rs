@@ -61,11 +61,9 @@ fn fallback_requested(value: Option<&str>) -> bool {
 }
 
 fn run_tests(args: Args) -> Result<()> {
-    // Ensure daemon is running
-    daemon::ensure_running()?;
-
     // Handle watch mode
     if args.watch || args.watch_all {
+        daemon::ensure_running()?;
         return run_watch_mode(args);
     }
 
@@ -73,7 +71,8 @@ fn run_tests(args: Args) -> Result<()> {
     let request = args.to_run_request()?;
 
     // Send to daemon and get response
-    let response = client::send_request(rjest_protocol::Request::Run(request))?;
+    let response =
+        client::Client::connect_or_start()?.send_request(rjest_protocol::Request::Run(request))?;
 
     // Render output
     match response {
