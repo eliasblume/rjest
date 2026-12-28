@@ -111,6 +111,30 @@ test('switching import modes discards incompatible compiled functions', (t) => {
   }
 });
 
+test('isolated graphs use eager code even if the outer cache is deferred', async (t) => {
+  const { write, suite } = project(t);
+  const file = write('value.ts', 'export const value = 1');
+  const modes = [];
+  const current = suite(undefined, {}, {
+    lazyImports: true,
+    transform(name, source, eager) {
+      assert.equal(name, file);
+      modes.push(Boolean(eager));
+      return 'module.exports = ' + Boolean(eager);
+    },
+  });
+  assert.equal(current.require('./value'), false);
+  current.jest.isolateModules(() => assert.equal(current.require('./value'), true));
+  await current.jest.isolateModulesAsync(async () => {
+    await Promise.resolve();
+    assert.equal(current.require('./value'), true);
+  });
+  assert.equal(current.require('./value'), false);
+  current.jest.resetModules();
+  assert.equal(current.require('./value'), true);
+  assert.deepEqual(modes, [false, true]);
+});
+
 test('preloaded code is lazy, respects mocks and is rechecked on require', (t) => {
   const { write, suite } = project(t);
   const contents = 'export const value = 1';

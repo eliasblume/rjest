@@ -132,8 +132,9 @@ usual behavior. An unused binding can hide an import error or a side effect,
 and mocks, cycles and decorators may observe different initialization order.
 Use it for exploratory runs and recheck with ordinary imports before accepting
 a result. CI, coverage and snapshot updates require ordinary imports.
-Switching modes keeps the transform caches separate and resets compiled
-functions in the worker.
+Each mode has a separate transform cache. Modules loaded inside
+`jest.isolateModules` or `jest.isolateModulesAsync` and after `jest.resetModules()`
+use eager code so their dependencies initialize in the correct module registry.
 
 - `RJEST_EXPERIMENTAL_FILE_CACHE=1` lets a warm worker reuse compiled functions
   for unchanged local files after checking device, inode, size, change time and

@@ -93,8 +93,8 @@ function receive() {
     buffered = buf.subarray(0, n);
   }
 }
-function transform(path, source) {
-  send({ type: 'transform', path, source });
+function transform(path, source, eager) {
+  send({ type: 'transform', path, source, eager });
   const response = receive();
   if (typeof response?.code !== 'string')
     throw new Error(response?.error ?? 'Missing compiled module ' + path);

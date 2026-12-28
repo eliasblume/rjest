@@ -293,6 +293,10 @@ impl Worker {
             );
             let compiled = match message["source"].as_str() {
                 Some(source) => crate::transform::compile_instrumented(path, source.to_string()),
+                None if message["eager"] == true => transformer
+                    .eager()
+                    .transform(path)
+                    .map(|result| result.code),
                 None => transformer.transform(path).map(|result| result.code),
             };
             let reply = match compiled {

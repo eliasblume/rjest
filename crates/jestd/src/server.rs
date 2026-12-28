@@ -1170,22 +1170,28 @@ async fn execute_single_project_tests(
                 "--lazyImports is only for local runs without coverage or snapshot updates"
             );
         }
-        let slot = if lazy {
-            &state.lazy_transformer
-        } else {
-            &state.transformer
+        let eager = {
+            let mut slot = state
+                .transformer
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Transformer lock poisoned"))?;
+            if slot.is_none() {
+                *slot = Some(Arc::new(Transformer::new(&state.cache_dir)?));
+            }
+            Arc::clone(slot.as_ref().unwrap())
         };
-        let mut current = slot
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Transformer lock poisoned"))?;
-        if current.is_none() {
-            *current = Some(Arc::new(if lazy {
-                Transformer::with_import_mode(&state.cache_dir, true)?
-            } else {
-                Transformer::new(&state.cache_dir)?
-            }));
+        if lazy {
+            let mut slot = state
+                .lazy_transformer
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Deferred transformer lock poisoned"))?;
+            if slot.is_none() {
+                *slot = Some(Arc::new(Transformer::deferred(&state.cache_dir, eager)?));
+            }
+            Arc::clone(slot.as_ref().unwrap())
+        } else {
+            eager
         }
-        Arc::clone(current.as_ref().unwrap())
     };
     let mut test_files = if !request.flags.find_related_tests.is_empty() {
         let related: Vec<PathBuf> = request

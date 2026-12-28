@@ -22,7 +22,6 @@ Object.defineProperty(testError, Symbol.hasInstance, {
 // Keep compiled functions, never module exports. Every test file gets its own
 // module graph. Default to full source comparisons even on coarse filesystems.
 const compiled = new Map();
-let compiledLazy = false;
 const maxCompiledModules = 2048;
 const now = Date.now;
 function fileStamp(file) {
@@ -37,8 +36,9 @@ function sameFile(a, b) {
   return a && b && a.dev === b.dev && a.ino === b.ino && a.size === b.size &&
     a.ctimeNs === b.ctimeNs && a.mtimeNs === b.mtimeNs;
 }
-function compile(file, entry, code, transform, trackFiles, prepared) {
-  const cached = compiled.get(file);
+function compile(file, entry, code, transform, trackFiles, prepared, lazy, forceEager) {
+  const prior = compiled.get(file);
+  const cached = prior?.lazy === lazy ? prior : undefined;
   const stamp = trackFiles && file !== entry ? fileStamp(file) : undefined;
   if (sameFile(stamp, cached?.stamp)) {
     compiled.delete(file);
@@ -54,17 +54,17 @@ function compile(file, entry, code, transform, trackFiles, prepared) {
     compiled.set(file, cached);
     return cached.fn;
   }
-  const hint = prepared?.get(file);
+  const hint = !forceEager && prepared?.get(file);
   prepared?.delete(file);
   let source = code;
   if (file !== entry) {
     source = hint && hint.contents === contents && !contents.includes('\uFFFD')
       ? hint.code
-      : transform(file);
+      : forceEager ? transform(file, undefined, true) : transform(file);
   }
   const fn = compileSource(source, file);
   if (compiled.size >= maxCompiledModules) compiled.delete(compiled.keys().next().value);
-  compiled.set(file, { contents, fn, stamp: stamp && !contents.includes('\uFFFD') ? stamp : undefined });
+  compiled.set(file, { contents, fn, lazy, stamp: stamp && !contents.includes('\uFFFD') ? stamp : undefined });
   return fn;
 }
 
@@ -181,12 +181,9 @@ function createModules({
   config, coverage, entry, code, transform, globals, jest, setTimeout, mockExports, preload, onDependency,
   lazyImports = false,
 }) {
-  // The same daemon can alternate between ordinary and experimental runs.
-  // Identical TypeScript inputs can produce different compiled functions.
-  if (compiledLazy !== lazyImports) {
-    compiled.clear();
-    compiledLazy = lazyImports;
-  }
+  // An isolated import must finish initializing its dependencies before
+  // the outer registry is restored. Deferred getters could otherwise escape.
+  let deferred = lazyImports;
   const prepared = !coverage && preload
     ? new Map(preload.map(([file, contents, code]) => [file, { contents, code }]))
     : undefined;
@@ -241,11 +238,12 @@ function createModules({
   let mocks = new Map();
   const factories = new Map();
   function isolate(callback) {
-    const previous = [modules, mocks];
+    const previous = [modules, mocks, deferred];
+    deferred = false;
     modules = new Map();
     mocks = new Map();
     function restore() {
-      [modules, mocks] = previous;
+      [modules, mocks, deferred] = previous;
     }
     try {
       const value = callback();
@@ -304,8 +302,9 @@ function createModules({
         else if (coverage && file !== entry && coverage.includes(file))
           fn = coverage.compile(file, transform, compileSource);
         else {
-          if (file !== entry) onDependency?.(file);
-          fn = compile(file, entry, code, transform, trackFiles, prepared);
+          const forceEager = file !== entry && lazyImports && !deferred;
+          if (file !== entry && !forceEager) onDependency?.(file);
+          fn = compile(file, entry, code, transform, trackFiles, prepared, deferred, forceEager);
         }
         mod.require = child.require;
         fn.call(
@@ -359,6 +358,7 @@ function createModules({
         return api;
       },
       resetModules() {
+        deferred = false;
         trackFiles = false;
         directories.clear();
         packagePaths.clear();
