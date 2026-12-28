@@ -85,6 +85,21 @@ test('structural collection matches can move earlier pairs and preserve multipli
   expect(new Set([undefined, {}])).toEqual(new Set([{}, undefined]));
 });
 
+test('shared keys compare once before reordered, sparse and symbol keys', () => {
+  const expect = require('../src/expect.cjs')();
+  const key = Symbol('id');
+  let reads = 0;
+  const a = { get first() { reads++; return 1; }, b: 2, c: 3, [key]: 4 };
+  expect(a).toStrictEqual({ first: 1, c: 3, b: 2, [key]: 4 });
+  assert.equal(reads, 1);
+  expect(a).not.toEqual({ first: 1, b: 2, c: 3, [key]: 0 });
+  expect(a).not.toEqual({ first: 1, c: 3, b: 2, [Symbol('id')]: 4 });
+  expect([1, , 3]).toEqual([1, undefined, 3]);
+  expect([1, , 3]).not.toStrictEqual([1, undefined, 3]);
+  expect([1, 2]).not.toEqual([1]);
+  expect([1]).not.toEqual([1, 2]);
+});
+
 // Every matcher that compares deeply, applied to one pair of expressions
 const MATCHERS = {
   toEqual: (a, b) => `expect(${a}).toEqual(${b})`,

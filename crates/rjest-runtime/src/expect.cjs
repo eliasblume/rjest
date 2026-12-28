@@ -116,13 +116,24 @@ function compare(a, b, testers, mode, ancestors) {
     if (!rest.next().done) return false;
   }
 
+  // The key lists already establish enumerability. Most arrays and records
+  // have identical key order, so compare that prefix without probing again.
+  const left = keys(a);
+  const right = keys(b);
+  let i = 0;
+  for (; i < left.length && i < right.length && left[i] === right[i]; ++i) {
+    const key = left[i];
+    if (!same(a[key], b[key])) return false;
+  }
   // In loose equality missing entries, including array holes, read as undefined.
-  for (const key of keys(a)) {
+  for (let j = i; j < left.length; ++j) {
+    const key = left[j];
     if (enumerable(b, key)) {
       if (!same(a[key], b[key])) return false;
     } else if (mode === 'strict' || !same(a[key], undefined)) return false;
   }
-  for (const key of keys(b)) {
+  for (let j = i; j < right.length; ++j) {
+    const key = right[j];
     if (!enumerable(a, key) && (mode === 'strict' || !same(undefined, b[key]))) return false;
   }
   return true;
