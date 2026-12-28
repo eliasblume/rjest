@@ -15,14 +15,19 @@ if (require.main !== module) {
   return;
 }
 
-function openSession({ cwd = process.cwd(), config, lazyImports = false } = {}) {
+function openSession({ cwd = process.cwd(), config, lazyImports = false, fileCache } = {}) {
   const { spawn } = require('node:child_process');
   const { createInterface } = require('node:readline');
+  if (typeof lazyImports !== 'boolean' || (fileCache !== undefined && typeof fileCache !== 'boolean'))
+    throw new TypeError('lazyImports and fileCache must be booleans');
   const argv = [__filename, '--session', '--runInBand'];
   if (lazyImports) argv.push('--lazyImports');
   if (config) argv.push('--config', config);
   const child = spawn(process.execPath, argv, {
     cwd, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
+    env: fileCache === undefined ? process.env : {
+      ...process.env, RJEST_EXPERIMENTAL_FILE_CACHE: fileCache ? '1' : '0',
+    },
   });
   const replies = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const pending = [];

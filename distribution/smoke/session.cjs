@@ -18,10 +18,16 @@ async function check() {
   fs.writeFileSync('agent.test.ts', [
     "import { order, read } from './subject';",
     'test(order, () => expect(read()).toBe(1));',
-    "test('second', () => expect(read()).toBe(1));",
+    "test('second', () => {",
+    "  expect(process.env.RJEST_EXPERIMENTAL_FILE_CACHE).toBe('1');",
+    "  expect(read()).toBe(1);",
+    "});",
   ].join('\n'));
-  const normal = openSession();
-  const lazy = openSession({ lazyImports: true });
+  const previous = process.env.RJEST_EXPERIMENTAL_FILE_CACHE;
+  assert.throws(() => openSession({ lazyImports: 'false' }), TypeError);
+  assert.throws(() => openSession({ fileCache: '0' }), TypeError);
+  const normal = openSession({ fileCache: true });
+  const lazy = openSession({ lazyImports: true, fileCache: true });
   try {
     const first = await normal.run('agent.test.ts');
     assert.equal(first.num_passed_tests, 2);
@@ -48,6 +54,7 @@ async function check() {
     const related = await normal.related(['state.ts', 'deferred.ts'], 'second');
     assert.equal(related.num_passed_tests, 1);
     assert.equal(related.test_results.length, 1);
+    assert.equal(process.env.RJEST_EXPERIMENTAL_FILE_CACHE, previous);
   } finally {
     const statuses = await Promise.all([normal.close(), lazy.close()]);
     for (const file of ['agent.test.ts', 'subject.ts', 'deferred.ts', 'register.ts', 'state.ts'])

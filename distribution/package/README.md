@@ -43,6 +43,35 @@ Use `pnpm exec rjest --daemon-stop` to stop it early. To change the timeout, set
 `RJEST_IDLE_TIMEOUT_SECS` to a positive number of seconds. An explicit
 `RJEST_SOCKET` keeps the caller in control of the daemon lifetime.
 
+## Repeated local edits
+
+In a persistent Node process, reuse one session. Each request runs tests again.
+This example uses an ES module.
+
+```js
+import rjest from '@eliasblume/rjest/rjest.cjs';
+const tests = rjest.openSession();
+try {
+  const result = await tests.run('src/math.test.ts');
+  if (!result.success) console.error(result.error ?? result.test_results);
+  const affected = await tests.related('src/math.ts');
+  if (!affected.success) console.error(affected.error ?? affected.test_results);
+} finally {
+  if (await tests.close()) process.exitCode = 1;
+}
+```
+
+In a shell, use `pnpm exec rjest --session --runInBand` and send one test path
+per line. Each line gets one JSON reply. Close stdin when finished. An earlier
+failure still sets exit status 1 even if the last run passed.
+
+Two experimental session options are off by default. `fileCache: true` checks
+file metadata instead of rereading stable files. Use it only on local filesystems
+with reliable change timestamps. `lazyImports: true` can defer or skip side
+effects and import errors. Recheck with ordinary imports before committing.
+
+## Compatibility
+
 The native worker targets Node projects. For custom environments and
 unsupported transforms install Jest separately with `pnpm add -D jest` and use `pnpm exec jest` or `--fallback-to-jest`.
 Coverage uses Istanbul before SWC and can differ from other providers.

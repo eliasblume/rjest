@@ -20,6 +20,8 @@
 - `--lazyImports` or `openSession({ lazyImports: true })` is an experimental
   local shortcut. Import-time errors or side effects can be deferred or skipped.
   Verify with ordinary imports before reporting success.
+- On a local filesystem with reliable change timestamps, `openSession({ fileCache: true })`
+  can reuse compiled code after checking metadata. Leave it off on shared mounts.
 - Use `pnpm exec rjest --ci --json` for a noninteractive full run.
   Parse stdout as JSON. Honor the exit code and `success` field. Inspect
   `test_results` and `coverage_report` for failures. An invalid invocation
