@@ -67,6 +67,24 @@ const HELPERS = `
   const cycle = (value) => { const node = { value }; node.self = node; return node; };
 `;
 
+test('structural collection matches can move earlier pairs and preserve multiplicity', () => {
+  const expect = require('../src/expect.cjs')();
+  const items = Array.from({ length: 600 }, (_, i) => ({ id: i }));
+  expect(new Set(items)).toEqual(new Set(items.map(item => ({ ...item }))));
+  const map = new Map(items.map(item => [item, item.id]));
+  const copy = new Map(items.map(item => [{ ...item }, item.id]));
+  expect(map).toEqual(copy);
+  expect(new Set([1, 2])).toEqual(new Set([expect.any(Number), 1]));
+  expect(new Set([{ a: 1 }, { b: 2 }])).toEqual(new Set([
+    expect.any(Object), expect.objectContaining({ a: 1 }),
+  ]));
+  expect(new Map([[{ id: 1 }, 'a'], [{ id: 1 }, 'b']])).toEqual(
+    new Map([[{ id: 1 }, 'b'], [{ id: 1 }, 'a']]),
+  );
+  expect(new Set([{}, {}, { a: 1 }])).not.toEqual(new Set([{}, { a: 1 }, { a: 1 }]));
+  expect(new Set([undefined, {}])).toEqual(new Set([{}, undefined]));
+});
+
 // Every matcher that compares deeply, applied to one pair of expressions
 const MATCHERS = {
   toEqual: (a, b) => `expect(${a}).toEqual(${b})`,

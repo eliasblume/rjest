@@ -44,7 +44,21 @@ function equalEntries(a, b, same) {
     }
     return false;
   }
-  return pending.every((x) => pair(x, new Set()));
+  if (!pending.length) return true;
+  // Equal collections built from the same sequence often have distinct
+  // object keys. Try the next unpaired key before scanning from the start.
+  // The general matcher can still move a pairing when matchers overlap.
+  const candidates = b.keys();
+  for (const x of pending) {
+    let next;
+    do { next = candidates.next(); } while (!next.done && matched.has(next.value));
+    if (!next.done && same(x, next.value) && valuesMatch(x, next.value)) {
+      matched.set(next.value, x);
+    } else if (!pair(x, new Set())) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // Match cycles only when both sides point to the same
