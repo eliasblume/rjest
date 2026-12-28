@@ -1087,6 +1087,58 @@ fn shard_files(files: &mut Vec<PathBuf>, root: &Path, index: usize, count: usize
     Ok(())
 }
 
+/// Longest processing time first. A shared snapshot and relative path
+/// tie-breaker give every runner the same partition, independent of discovery
+/// order. New suites get the median of known suites in this selection.
+fn timed_shard(
+    files: &mut Vec<PathBuf>,
+    root: &Path,
+    project_root: &Path,
+    index: usize,
+    count: usize,
+    timings: &rjest_protocol::SuiteTimings,
+) -> Result<()> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    anyhow::ensure!(index > 0 && index <= count, "Invalid shard index/count");
+    let mut ranked = Vec::with_capacity(files.len());
+    let mut known = Vec::new();
+    for path in files.iter() {
+        let key = rjest_protocol::timing_key(root, path)
+            .context("Timed shards require suite paths under the invocation directory")?;
+        let weight = timings.get(&key).map(|&ms| ms.max(1));
+        known.extend(weight);
+        ranked.push((weight, key, path));
+    }
+    if known.is_empty() {
+        return shard_files(files, project_root, index, count);
+    }
+    let middle = known.len() / 2;
+    let median = *known.select_nth_unstable(middle).1;
+    ranked.sort_unstable_by(|a, b| {
+        b.0.unwrap_or(median)
+            .cmp(&a.0.unwrap_or(median))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    let mut workers: BinaryHeap<_> = (1..=count.min(files.len()))
+        .map(|shard| Reverse((0_u128, shard)))
+        .collect();
+    let mut selected = Vec::new();
+    for (weight, _, file) in ranked {
+        let Reverse((load, shard)) = workers.pop().expect("at least one shard");
+        if shard == index {
+            selected.push(file.clone());
+        }
+        workers.push(Reverse((
+            load + u128::from(weight.unwrap_or(median)),
+            shard,
+        )));
+    }
+    *files = selected;
+    Ok(())
+}
+
 /// Execute tests for a single project (extracted from execute_tests)
 async fn execute_single_project_tests(
     request: &RunRequest,
@@ -1146,7 +1198,18 @@ async fn execute_single_project_tests(
         test_files.retain(|file| !ignored.is_match(&file.to_string_lossy()));
     }
     if let Some((index, count)) = request.flags.shard {
-        shard_files(&mut test_files, &config.root_dir, index, count)?;
+        if let Some(timings) = &request.flags.shard_timings {
+            timed_shard(
+                &mut test_files,
+                invocation_root,
+                &config.root_dir,
+                index,
+                count,
+                timings,
+            )?;
+        } else {
+            shard_files(&mut test_files, &config.root_dir, index, count)?;
+        }
     }
     if test_files.is_empty() {
         return Ok(RunResponse {
@@ -1805,6 +1868,55 @@ mod tests {
         let result = validate_project_root(temp_dir.path().to_str().unwrap());
         assert!(result.is_ok());
         assert!(result.unwrap().exists());
+    }
+
+    #[test]
+    fn timed_shards_balance_and_keep_new_suites_across_checkouts() {
+        let history = rjest_protocol::SuiteTimings::from([
+            ("a".into(), 90),
+            ("b".into(), 50),
+            ("c".into(), 40),
+            ("stale".into(), 1000),
+        ]);
+        let partition = |base: &str, names: &[&str], index| {
+            let root = Path::new(base);
+            let mut files = names.iter().map(|name| root.join(name)).collect();
+            timed_shard(&mut files, root, root, index, 2, &history).unwrap();
+            files
+                .into_iter()
+                .map(|file| file.file_name().unwrap().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(partition("first", &["c", "a", "b"], 1), ["a"]);
+        assert_eq!(partition("second", &["a", "b", "c"], 2), ["b", "c"]);
+        let mut seen = Vec::new();
+        for index in 1..=2 {
+            let names = partition("first", &["d", "b", "a", "c", "e"], index);
+            assert_eq!(
+                names,
+                partition("second", &["e", "c", "a", "b", "d"], index)
+            );
+            seen.extend(names);
+        }
+        seen.sort();
+        assert_eq!(seen, ["a", "b", "c", "d", "e"]);
+    }
+
+    #[test]
+    fn unrelated_timings_preserve_ordinary_shards_in_nested_projects() {
+        let root = Path::new("workspace");
+        let project = root.join("subproject");
+        let files = (0..20)
+            .map(|id| project.join(id.to_string()))
+            .collect::<Vec<_>>();
+        let history = rjest_protocol::SuiteTimings::from([("missing".into(), 5)]);
+        for shard in 1..=3 {
+            let mut plain = files.clone();
+            let mut timed = files.clone();
+            shard_files(&mut plain, &project, shard, 3).unwrap();
+            timed_shard(&mut timed, root, &project, shard, 3, &history).unwrap();
+            assert_eq!(plain, timed);
+        }
     }
 
     #[test]

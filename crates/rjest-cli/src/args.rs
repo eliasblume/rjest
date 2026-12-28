@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 use rjest_protocol::{RunFlags, RunRequest};
 
@@ -87,6 +87,14 @@ pub struct Args {
     #[arg(long, value_parser = parse_shard)]
     pub shard: Option<(usize, usize)>,
 
+    /// Partition by durations from shared JSON snapshots (repeat for each previous shard)
+    #[arg(long = "shardTimings", requires = "shard", conflicts_with_all = ["watch", "watch_all"])]
+    pub shard_timings: Vec<std::path::PathBuf>,
+
+    /// Save this successful run's suite durations to a new JSON file
+    #[arg(long = "writeTimings", conflicts_with_all = ["watch", "watch_all"])]
+    pub write_timings: Option<std::path::PathBuf>,
+
     /// Include paths matching any of these regular expressions
     #[arg(long = "testPathPatterns", alias = "testPathPattern")]
     pub test_path_patterns: Vec<String>,
@@ -136,11 +144,27 @@ impl Args {
     /// Convert CLI args to a RunRequest for the daemon
     pub fn to_run_request(&self) -> Result<RunRequest> {
         let project_root = std::env::current_dir()?.to_string_lossy().to_string();
+        let mut flags = self.to_run_flags();
+        for path in &self.shard_timings {
+            let bytes = std::fs::read(path)
+                .with_context(|| format!("Cannot read shard timings {}", path.display()))?;
+            let input: rjest_protocol::SuiteTimings = serde_json::from_slice(&bytes)
+                .with_context(|| format!("Invalid shard timings {}", path.display()))?;
+            let timings = flags.shard_timings.get_or_insert_with(Default::default);
+            for (file, ms) in input {
+                anyhow::ensure!(
+                    !timings.contains_key(&file),
+                    "Duplicate suite timing for {file} in {}",
+                    path.display()
+                );
+                timings.insert(file, ms);
+            }
+        }
 
         Ok(RunRequest {
             project_root,
             patterns: self.patterns.clone(),
-            flags: self.to_run_flags(),
+            flags,
         })
     }
 
@@ -155,6 +179,7 @@ impl Args {
             ci: self.ci
                 || std::env::var("CI").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false")),
             shard: self.shard,
+            shard_timings: None,
             test_path_patterns: self.test_path_patterns.clone(),
             bail: self.bail,
             json_output: self.json,
@@ -187,6 +212,24 @@ fn parse_shard(value: &str) -> Result<(usize, usize), String> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn timing_inputs_require_a_shard_and_cannot_be_ignored_in_watch_mode() {
+        assert!(Args::try_parse_from(["jest", "--shardTimings", "input.json"]).is_err());
+        assert!(Args::try_parse_from(["jest", "--watchAll", "--writeTimings", "x"]).is_err());
+        let args = parse(&["--shard=1/2", "--shardTimings", "Cargo.toml"]);
+        assert!(args
+            .to_run_request()
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid shard timings"));
+        let args = parse(&["--shard=1/2", "--shardTimings", "missing/snapshot.json"]);
+        assert!(args
+            .to_run_request()
+            .unwrap_err()
+            .to_string()
+            .contains("Cannot read shard timings"));
+    }
 
     fn parse(args: &[&str]) -> Args {
         let mut argv = vec!["jest"];

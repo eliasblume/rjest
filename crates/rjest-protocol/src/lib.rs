@@ -1,5 +1,26 @@
 use serde::{Deserialize, Serialize};
 
+/// Suite durations in milliseconds, relative to the invocation directory.
+pub type SuiteTimings = std::collections::BTreeMap<String, u64>;
+
+pub fn timing_key(root: &std::path::Path, file: &std::path::Path) -> Option<String> {
+    // Rust canonicalization can add the Windows extended path prefix.
+    fn normalized(path: &std::path::Path) -> Option<&std::path::Path> {
+        let text = path.to_str()?;
+        Some(std::path::Path::new(
+            text.strip_prefix(r"\\?\").unwrap_or(text),
+        ))
+    }
+    let relative = normalized(file)?.strip_prefix(normalized(root)?).ok()?;
+    if relative
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(relative.to_str()?.replace(std::path::MAIN_SEPARATOR, "/"))
+}
+
 /// Get the socket path for daemon communication
 ///
 /// Uses UID only (not PID) so both CLI and daemon use the same path.
@@ -120,6 +141,8 @@ pub struct RunFlags {
     pub ci: bool,
     #[serde(default)]
     pub shard: Option<(usize, usize)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shard_timings: Option<SuiteTimings>,
     #[serde(default)]
     pub test_path_patterns: Vec<String>,
     /// Stop scheduling new test files once this many test suites have failed
@@ -427,6 +450,23 @@ pub fn ipc_address() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timing_keys_are_portable_and_cannot_escape_the_checkout() {
+        use std::path::Path;
+        let root = Path::new("workspace");
+        assert_eq!(
+            timing_key(root, &root.join("dir/test.ts")).as_deref(),
+            Some("dir/test.ts")
+        );
+        assert!(timing_key(root, Path::new("other/test.ts")).is_none());
+        assert!(timing_key(root, &root.join("../other/test.ts")).is_none());
+        #[cfg(windows)]
+        assert_eq!(
+            timing_key(Path::new(r"\\?\C:\root"), Path::new(r"C:\root\dir\test.ts")).as_deref(),
+            Some("dir/test.ts")
+        );
+    }
 
     #[test]
     fn run_flags_without_bail_mean_use_the_config() {

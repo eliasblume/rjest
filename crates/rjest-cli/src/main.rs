@@ -29,6 +29,10 @@ fn main() -> Result<()> {
     // Handle fallback to upstream Jest
     if args.fallback_to_jest || fallback_requested(std::env::var("RJEST_FALLBACK").ok().as_deref())
     {
+        anyhow::ensure!(
+            args.shard_timings.is_empty() && args.write_timings.is_none(),
+            "Suite timings require the native runner"
+        );
         return fallback::run_upstream_jest(&args);
     }
 
@@ -67,6 +71,9 @@ fn run_tests(args: Args) -> Result<()> {
                 eprintln!("{message}");
             }
             if run_response.success {
+                if let Some(path) = &args.write_timings {
+                    write_timings(path, &run_response)?;
+                }
                 Ok(())
             } else {
                 std::process::exit(1);
@@ -79,6 +86,24 @@ fn run_tests(args: Args) -> Result<()> {
             anyhow::bail!("Unexpected response from daemon");
         }
     }
+}
+
+fn write_timings(path: &std::path::Path, response: &rjest_protocol::RunResponse) -> Result<()> {
+    use std::io::Write;
+    let root = std::env::current_dir()?.canonicalize()?;
+    let mut timings = rjest_protocol::SuiteTimings::new();
+    for suite in &response.test_results {
+        if let Some(key) = rjest_protocol::timing_key(&root, std::path::Path::new(&suite.path)) {
+            timings.insert(key, suite.duration_ms);
+        }
+    }
+    // Never truncate another shard's output or overwrite the shared input.
+    let data = serde_json::to_vec_pretty(&timings)?;
+    let mut output = std::fs::File::create_new(path)
+        .with_context(|| format!("Cannot create new timing file {}", path.display()))?;
+    output.write_all(&data)?;
+    output.write_all(b"\n")?;
+    Ok(())
 }
 
 /// Jest's message for a run that matched no test files, or None if tests ran.
@@ -267,6 +292,40 @@ mod fallback {
 mod tests {
     use super::*;
     use rjest_protocol::RunResponse;
+
+    #[test]
+    fn shards_write_once_and_read_a_combined_snapshot() {
+        let root = std::env::current_dir().unwrap();
+        let temp = std::env::temp_dir().join(format!("rjest-timings-{}", std::process::id()));
+        std::fs::create_dir(&temp).unwrap();
+        let first = temp.join("first.json");
+        let second = temp.join("second.json");
+        for (path, name, ms) in [(&first, "a.ts", 43), (&second, "b.ts", 12)] {
+            let mut response = empty_response(true);
+            response.test_results.push(rjest_protocol::TestFileResult {
+                path: root.join(name).to_string_lossy().into_owned(),
+                passed: true,
+                duration_ms: ms,
+                tests: vec![],
+                console_output: None,
+            });
+            write_timings(path, &response).unwrap();
+            assert!(write_timings(path, &empty_response(true)).is_err());
+        }
+        let mut args = Args::parse_from(["jest", "--shard=1/2"]);
+        args.shard_timings = vec![first.clone(), second.clone()];
+        let expected =
+            rjest_protocol::SuiteTimings::from([("a.ts".into(), 43), ("b.ts".into(), 12)]);
+        assert_eq!(
+            args.to_run_request().unwrap().flags.shard_timings,
+            Some(expected)
+        );
+        args.shard_timings.push(first.clone());
+        assert!(args.to_run_request().is_err());
+        std::fs::remove_file(first).unwrap();
+        std::fs::remove_file(second).unwrap();
+        std::fs::remove_dir(temp).unwrap();
+    }
 
     fn empty_response(success: bool) -> RunResponse {
         RunResponse {
