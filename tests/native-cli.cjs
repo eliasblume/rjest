@@ -11,6 +11,50 @@ const { createInterface } = require('node:readline');
 const bin = process.env.RJEST_BIN_DIR || path.resolve(__dirname, '../target/release');
 const exe = (name) => path.join(bin, name + (process.platform === 'win32' ? '.exe' : ''));
 
+test('concurrent cold clients start one daemon and run each request once', { timeout: 30000 }, async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'rjest-start-'));
+  const options = {
+    cwd, windowsHide: true, timeout: 15000,
+    env: {
+      ...process.env, CI: '', RJEST_FALLBACK: '0',
+      RJEST_SOCKET: process.platform === 'win32'
+        ? '\\\\.\\pipe\\' + path.basename(cwd)
+        : path.join(cwd, 'start.sock'),
+      RJEST_CACHE_DIR: path.join(cwd, 'cache'),
+      RJEST_IDLE_TIMEOUT_SECS: '10',
+    },
+  };
+  t.after(() => {
+    spawnSync(exe('jest'), ['--daemon-stop'], options);
+    fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  fs.writeFileSync(path.join(cwd, 'package.json'), '{}');
+  fs.writeFileSync(path.join(cwd, 'check.test.js'),
+    "test(String(process.pid), () => { require('node:fs').appendFileSync('runs', 'x'); });");
+  function run() {
+    return new Promise((resolve, reject) => {
+      const child = spawn(exe('jest'), ['--json', '--runInBand', '--runTestsByPath', 'check.test.js'], options);
+      let out = '', err = '';
+      child.on('error', reject);
+      child.stdout.on('data', chunk => { out += chunk; });
+      child.stderr.on('data', chunk => { err += chunk; });
+      child.on('close', code => resolve({ code, out, err }));
+      child.stdin.end();
+    });
+  }
+  const runs = await Promise.all(Array.from({ length: 4 }, run));
+  const workers = new Set();
+  for (const { code, out, err } of runs) {
+    assert.equal(code, 0, err);
+    const data = JSON.parse(out);
+    assert.equal(data.num_passed_tests, 1);
+    workers.add(data.test_results[0].tests[0].name);
+  }
+  assert.equal(workers.size, 1);
+  assert.equal(runs.filter(({ err }) => err.includes('Starting rjest daemon')).length, 1);
+  assert.equal(fs.readFileSync(path.join(cwd, 'runs'), 'utf8'), 'xxxx');
+});
+
 test(
   'native CLI uses isolated configs, shards, coverage and live edits',
   { timeout: 120000 },

@@ -15,43 +15,49 @@ const STOP_POLL_INTERVAL_MS: u64 = 100;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DaemonManagerState {
     Checking,
-    Starting { attempt: u32 },
     Stopping { attempt: u32 },
 }
 
-/// Ensure the daemon is running, starting it if necessary
-pub fn ensure_running() -> Result<()> {
-    let mut state = DaemonManagerState::Checking;
+// The package sets a cache root for each daemon. A file lock is released
+// even if the starter exits unexpectedly. Do not remove the file while
+// another process may still have the same inode open.
+fn launch_file() -> Option<std::fs::File> {
+    let root = std::path::PathBuf::from(std::env::var_os("RJEST_CACHE_DIR")?).join("rjest");
+    std::fs::create_dir_all(&root).ok()?;
+    std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("startup.lock"))
+        .ok()
+}
 
-    loop {
-        state = match state {
-            DaemonManagerState::Checking => {
-                if client::ping()? {
-                    return Ok(());
-                }
-                eprintln!("Starting rjest daemon...");
-                start()?;
-                DaemonManagerState::Starting { attempt: 1 }
+/// Coordinate cold clients only. If locking is unavailable, the daemon's
+/// exclusive socket bind still prevents two listeners.
+pub fn start_and_connect() -> Result<client::Client> {
+    let file = launch_file();
+    let mut started = false;
+    for attempt in 0..MAX_START_ATTEMPTS {
+        if !started
+            && !file
+                .as_ref()
+                .is_some_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+        {
+            // Another client may have finished startup just before this lock.
+            if let Ok(client) = client::Client::new() {
+                return Ok(client);
             }
-            DaemonManagerState::Starting { attempt } => {
-                if attempt > MAX_START_ATTEMPTS {
-                    anyhow::bail!("Daemon failed to start within timeout")
-                }
-                let delay = (10 << (attempt - 1).min(4)).min(START_POLL_INTERVAL_MS);
-                thread::sleep(Duration::from_millis(delay));
-                if client::ping()? {
-                    return Ok(());
-                }
-                DaemonManagerState::Starting {
-                    attempt: attempt + 1,
-                }
-            }
-            // Terminal states that shouldn't be reached in this flow
-            DaemonManagerState::Stopping { .. } => {
-                return Ok(());
-            }
-        };
+            eprintln!("Starting rjest daemon...");
+            start()?;
+            started = true;
+        }
+        let delay = (10 << attempt.min(4)).min(START_POLL_INTERVAL_MS);
+        thread::sleep(Duration::from_millis(delay));
+        if let Ok(client) = client::Client::new() {
+            return Ok(client);
+        }
     }
+    anyhow::bail!("Daemon failed to start within timeout")
 }
 
 /// Start the daemon as a background process
@@ -172,10 +178,6 @@ pub fn stop() -> Result<()> {
                 DaemonManagerState::Stopping {
                     attempt: attempt + 1,
                 }
-            }
-            // Terminal states that shouldn't be reached in this flow
-            DaemonManagerState::Starting { .. } => {
-                return Ok(());
             }
         };
     }

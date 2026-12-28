@@ -63,7 +63,6 @@ fn fallback_requested(value: Option<&str>) -> bool {
 fn run_tests(args: Args) -> Result<()> {
     // Handle watch mode
     if args.watch || args.watch_all {
-        daemon::ensure_running()?;
         return run_watch_mode(args);
     }
 
@@ -151,7 +150,7 @@ fn run_watch_mode(args: Args) -> Result<()> {
     })?;
 
     // Create a pooled client for the watch session (more efficient than creating new socket each poll)
-    let mut client = client::Client::new().context("Failed to connect to daemon")?;
+    let mut client = client::Client::connect_or_start().context("Failed to connect to daemon")?;
 
     // Build watch start request
     let watch_request = WatchStartRequest {

@@ -15,10 +15,7 @@ impl Client {
     /// Dial a running daemon directly. A busy daemon can accept a connection
     /// even if it cannot answer a ping until the current batch finishes.
     pub fn connect_or_start() -> Result<Self> {
-        Self::new().or_else(|_| {
-            crate::daemon::ensure_running()?;
-            Self::new()
-        })
+        Self::new().or_else(|_| crate::daemon::start_and_connect())
     }
 
     /// Create a new client and connect to daemon
