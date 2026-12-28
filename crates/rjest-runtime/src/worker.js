@@ -13,13 +13,21 @@ process.stdout.write = process.stderr.write.bind(process.stderr);
 process.env.NODE_ENV ??= 'test';
 process.env.JEST_WORKER_ID ??= '1';
 
+// The daemon starts a worker with one fixed environment. Enumerating Node's
+// native process.env performs a system lookup for every key. Take that
+// snapshot once and give each suite its own ordinary copy.
+const initialEnvironment = { ...process.env };
+const initialNames = process.platform === 'win32'
+  ? Object.keys(initialEnvironment).map(key => [key.toUpperCase(), key])
+  : undefined;
+
 // Spreading process.env loses Windows' case-insensitive lookup. Preserve the
 // actual spelling for enumeration and child processes without mutating the
 // worker's environment when a suite sets or deletes an alias.
-function suiteEnvironment(env) {
-  const copy = { ...env };
-  if (process.platform !== 'win32') return copy;
-  const names = new Map(Object.keys(copy).map(key => [key.toUpperCase(), key]));
+function suiteEnvironment() {
+  const copy = { ...initialEnvironment };
+  if (!initialNames) return copy;
+  const names = new Map(initialNames);
   const resolve = key => typeof key === 'string' ? names.get(key.toUpperCase()) ?? key : key;
   return new Proxy(copy, {
     get: (target, key) => Reflect.get(target, resolve(key)),
@@ -135,7 +143,7 @@ async function run({ path, code, config = {}, learn, preload, lazy_imports }) {
     });
   }
   try {
-    process.env = suiteEnvironment(env);
+    process.env = suiteEnvironment();
     config = { root_dir: require('node:path').dirname(path), setup_files: [], setup_files_after_env: [], ...config };
     if (config.ci) process.env.CI = 'true';
     if (config.coverage_dir)

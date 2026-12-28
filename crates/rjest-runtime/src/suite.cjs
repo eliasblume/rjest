@@ -7,19 +7,32 @@ const bindEach = require('./each.cjs');
 
 function invoke({ fn, timeout, kind }, context, defaultTimeout) {
   const ms = timeout ?? defaultTimeout;
-  let timer;
-  return new Promise((resolve, reject) => {
-    timer = startTimer(() => reject(new Error(`Exceeded timeout of ${ms} ms for ${kind}`)), ms);
+  // Arm before invoking user code so a promise that settles on a timer
+  // cannot win a tie with its own deadline.
+  let expire;
+  const timer = startTimer(() => expire(new Error(`Exceeded timeout of ${ms} ms for ${kind}`)), ms);
+  try {
     if (!fn.length) {
       const value = fn.call(context);
-      if (kind === 'test' && value !== undefined && typeof value?.then !== 'function') {
-        throw new Error('Tests must return a promise or undefined');
+      if (value === undefined) {
+        stopTimer(timer);
+        return;
       }
-      // Resolving directly with a pending promise would lock out the timeout.
-      Promise.resolve(value).then(resolve, reject);
-      return;
+      if (kind === 'test' && typeof value?.then !== 'function')
+        throw new Error('Tests must return a promise or undefined');
+      return new Promise((resolve, reject) => {
+        expire = reject;
+        // Resolving directly with a pending promise would lock out the timeout.
+        Promise.resolve(value).then(resolve, reject);
+      }).finally(() => stopTimer(timer));
     }
+  } catch (error) {
+    stopTimer(timer);
+    throw error;
+  }
 
+  return new Promise((resolve, reject) => {
+    expire = reject;
     let called = false;
     function done(error) {
       if (called) return reject(new Error('Expected done to be called only once'));
