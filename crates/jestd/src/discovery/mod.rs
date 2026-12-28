@@ -219,13 +219,29 @@ impl TestDiscovery {
 
         let all_tests = self.find_tests()?;
 
+        // Match Jest regexes against portable paths, without rewriting escapes
+        // such as \. in the regex itself. Keep literal Windows paths and globs.
+        let matchers = patterns
+            .iter()
+            .map(|pattern| {
+                let literal = pattern.replace('\\', "/");
+                let regex = regex::RegexBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .build()
+                    .ok();
+                let glob = (literal.contains("**") || literal.contains("/*") || regex.is_none())
+                    .then(|| rjest_util::compile_glob(&literal));
+                (literal, regex, glob)
+            })
+            .collect::<Vec<_>>();
         let filtered: Vec<PathBuf> = all_tests
             .into_iter()
             .filter(|path| {
-                let path_str = path.to_string_lossy();
-                patterns.iter().any(|pattern| {
-                    // Simple substring match or glob
-                    path_str.contains(pattern) || rjest_util::glob_match(pattern, &path_str)
+                let path = path.to_string_lossy().replace('\\', "/");
+                matchers.iter().any(|(literal, regex, glob)| {
+                    path.contains(literal)
+                        || regex.as_ref().is_some_and(|re| re.is_match(&path))
+                        || glob.as_ref().is_some_and(|re| re.is_match(&path))
                 })
             })
             .collect();
@@ -442,6 +458,33 @@ mod tests {
                 )
                 .unwrap()
         }
+    }
+
+    #[test]
+    fn positional_patterns_match_nested_paths_and_preserve_regex_escapes() {
+        let p = Project::new();
+        let wanted = p.write("src/nested/example.test.ts", "");
+        p.write("src/other/example.test.ts", "");
+        p.write("src/nested/exampleXtest.test.js", "");
+        for pattern in [
+            "src/nested/example.test.ts",
+            r"src\nested\example.test.ts",
+            r"src/(nested|absent)/example\.test\.ts$",
+            "**/nested/*.test.ts",
+        ] {
+            assert_eq!(
+                p.discovery.find_tests_matching(&[pattern.into()]).unwrap(),
+                std::slice::from_ref(&wanted),
+                "{pattern}"
+            );
+        }
+        assert_eq!(
+            p.discovery
+                .find_tests_matching(&["src/nested".into()])
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]

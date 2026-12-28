@@ -78,6 +78,23 @@ fn write_frame(out: &mut impl Write, buffer: &mut Vec<u8>, value: &impl Serializ
     Ok(())
 }
 
+// Workers share stdout with native code and subprocesses. Only parse marked
+// records, even when a log is binary, looks like JSON or has no final newline.
+fn read_reply(reader: &mut impl BufRead, buffer: &mut Vec<u8>) -> Result<serde_json::Value> {
+    loop {
+        buffer.clear();
+        anyhow::ensure!(
+            reader.read_until(b'\n', buffer)? > 0,
+            "Worker closed its pipe"
+        );
+        const PREFIX: &[u8] = b"\x1erjest:";
+        if let Some(start) = buffer.windows(PREFIX.len()).position(|s| s == PREFIX) {
+            return serde_json::from_slice(&buffer[start + PREFIX.len()..])
+                .context("Invalid worker reply");
+        }
+    }
+}
+
 /// Worker configuration passed to each test run
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkerConfig {
@@ -157,6 +174,7 @@ impl Worker {
     fn spawn(worker_script: &Path, id: u32) -> Result<Self> {
         let process = crate::node_command()
             .arg(worker_script)
+            .arg("--rjest-framed")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -214,6 +232,7 @@ impl Worker {
 
             let new_process = crate::node_command()
                 .arg(&self.worker_script)
+                .arg("--rjest-framed")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::inherit())
@@ -284,11 +303,9 @@ impl Worker {
         // a dependency. Keep the request on this worker's private pipes.
         let stdout = self.process.stdout.as_mut().context("No stdout")?;
         let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
+        let mut line = Vec::new();
         let mut response = loop {
-            line.clear();
-            anyhow::ensure!(reader.read_line(&mut line)? > 0, "Worker closed its pipe");
-            let message: serde_json::Value = serde_json::from_str(&line)?;
+            let message = read_reply(&mut reader, &mut line)?;
             if message["type"] == "cases" {
                 let assignment = registration
                     .take()
@@ -320,6 +337,17 @@ impl Worker {
             write_frame(stdin, &mut frame, &reply)?;
         };
 
+        if response["type"] == "error" {
+            anyhow::bail!(
+                "Worker error: {}",
+                response["message"].as_str().unwrap_or("Unknown error")
+            );
+        }
+        anyhow::ensure!(
+            response["type"] == "result"
+                && response["path"].as_str() == Some(entry.to_string_lossy().as_ref()),
+            "Worker returned an unexpected result"
+        );
         self.tests_run += 1;
         self.last_rss_bytes = response["rss_bytes"].as_u64();
         self.current_test_path = None;
@@ -327,13 +355,6 @@ impl Worker {
         self.last_activity = Instant::now();
 
         // Parse response
-        if response["type"] == "error" {
-            anyhow::bail!(
-                "Worker error: {}",
-                response["message"].as_str().unwrap_or("Unknown error")
-            );
-        }
-
         if learn && response["passed"] == true {
             if let Ok(paths) =
                 serde_json::from_value::<Vec<PathBuf>>(response["dependencies"].take())
@@ -411,8 +432,8 @@ impl Worker {
         // Read pong response
         let stdout = self.process.stdout.as_mut().context("No stdout")?;
         let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        reader.read_line(&mut line)?;
+        let reply = read_reply(&mut reader, &mut Vec::new())?;
+        anyhow::ensure!(reply["type"] == "warmed", "Unexpected worker warmup reply");
 
         self.transition_to(WorkerState::Idle);
         self.last_activity = Instant::now();
@@ -717,6 +738,20 @@ pub fn find_worker_script() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protocol_ignores_raw_stdout_without_accepting_fake_results() {
+        let mut input = BufReader::with_capacity(3, &b"[12:34:56] log\n{\"type\":\"result\"}\n\xffno newline\x1erjest:{\"type\":\"transform\"}\n\x1erjest:{\"type\":\"result\"}\n"[..]);
+        let mut buf = Vec::new();
+        assert_eq!(
+            read_reply(&mut input, &mut buf).unwrap()["type"],
+            "transform"
+        );
+        assert_eq!(read_reply(&mut input, &mut buf).unwrap()["type"], "result");
+        assert!(read_reply(&mut input, &mut buf).is_err());
+        let mut bad = &b"\x1erjest:broken\n\x1erjest:{}\n"[..];
+        assert!(read_reply(&mut bad, &mut buf).is_err());
+    }
 
     #[test]
     fn recycling_extends_only_healthy_workers_and_bounds_their_lifetime() {

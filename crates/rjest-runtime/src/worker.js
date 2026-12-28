@@ -7,8 +7,11 @@ const { createModules } = require('./modules.cjs');
 const createSuite = require('./suite.cjs');
 const createAssertions = require('./assertions.cjs');
 
-// Keep stdout exclusively for the protocol. Imports are synchronous, so a
-// single reader owns stdin throughout a run, including nested transforms.
+// Redirect JS logs. Native libraries and inherited child processes can still
+// write directly to fd 1, so mark protocol records for the daemon. Standalone
+// clients keep the original newline-delimited JSON protocol.
+const replyPrefix = process.argv[2] === '--rjest-framed' ? '\x1erjest:' : '';
+if (replyPrefix) process.argv.splice(2, 1);
 process.stdout.write = process.stderr.write.bind(process.stderr);
 process.env.NODE_ENV ??= 'test';
 process.env.JEST_WORKER_ID ??= '1';
@@ -71,7 +74,7 @@ function send(value) {
     if (typeof field !== 'string') return field;
     return field.replace(/[\uD800-\uDFFF]/gu, (unit) => '\\u' + unit.charCodeAt(0).toString(16));
   });
-  const data = Buffer.from(json + '\n');
+  const data = Buffer.from(replyPrefix + json + '\n');
   for (let offset = 0; offset < data.length;)
     offset += pipeIO(() => fs.writeSync(1, data, offset, data.length - offset));
 }
