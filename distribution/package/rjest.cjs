@@ -45,15 +45,19 @@ function openSession({ cwd = process.cwd(), config, lazyImports = false } = {}) 
     fail(new Error('rjest session exited before replying'));
     resolve(code ?? 1);
   }));
-  return {
-    run(paths, testNamePattern) {
-      return new Promise((resolve, reject) => {
-        if (closed) throw new Error('rjest session is closed');
-        const line = JSON.stringify({ paths: Array.isArray(paths) ? paths : [paths], testNamePattern });
-        pending.push({ resolve, reject });
-        child.stdin.write(line + '\n');
+  function submit(paths, testNamePattern, findRelatedTests) {
+    return new Promise((resolve, reject) => {
+      if (closed) throw new Error('rjest session is closed');
+      const line = JSON.stringify({
+        paths: Array.isArray(paths) ? paths : [paths], testNamePattern, findRelatedTests,
       });
-    },
+      pending.push({ resolve, reject });
+      child.stdin.write(line + '\n');
+    });
+  }
+  return {
+    run: (paths, pattern) => submit(paths, pattern, false),
+    related: (paths, pattern) => submit(paths, pattern, true),
     close() {
       if (!closed) child.stdin.end();
       closed = true;

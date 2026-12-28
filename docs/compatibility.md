@@ -55,7 +55,7 @@
 | `--maxWorkers`, `-w` | 1 | **Done** | Number of worker processes |
 | `--json` | 1 | **Done** | Output results as JSON |
 | `--machine` | 1 | Planned | Structured output for AI agents |
-| `--session` | — | Native | Read exact test paths from stdin and stream one JSON reply per line |
+| `--session` | — | Native | Read exact or related test selections from stdin and stream one JSON reply per line |
 | `--lazyImports` | — | Experimental | Defer local bound imports until first use during development |
 | `--config`, `-c` | 1 | **Done** | Path to config file |
 | `--fallback-to-jest` | 1 | Planned | Force upstream Jest |
@@ -73,11 +73,13 @@
 
 Start `pnpm exec jest --session --runInBand` once in a terminal or a subprocess
 with piped stdin. Send one exact path per line, or send a JSON object for
-multiple files or a test name filter. For example, these are two separate runs.
+multiple files or a test name filter. The third line runs tests related to a
+source file using the same dependency scan as `--findRelatedTests`.
 
 ```text
 src/math.test.ts
 {"paths":["src/math.test.ts","src/format.test.ts"],"testNamePattern":"rounds"}
+{"paths":["src/math.ts"],"findRelatedTests":true}
 ```
 
 Each line returns one compact JSON response on stdout. Inspect `success` and

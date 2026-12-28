@@ -55,7 +55,7 @@ pub struct Args {
     #[arg(long)]
     pub machine: bool,
 
-    /// Run exact test paths from stdin, one request and one JSON response per line
+    /// Run selected tests from stdin, one request and one JSON response per line
     #[arg(long, conflicts_with_all = [
         "patterns", "watch", "watch_all", "only_changed", "find_related_tests",
         "shard", "write_timings", "update_snapshots", "fallback_to_jest",

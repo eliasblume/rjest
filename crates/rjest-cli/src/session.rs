@@ -11,6 +11,8 @@ use std::io::{self, BufRead, Write};
 struct Selection {
     paths: Vec<String>,
     test_name_pattern: Option<String>,
+    #[serde(default)]
+    find_related_tests: bool,
 }
 
 fn request(base: &RunRequest, line: &str) -> Result<RunRequest> {
@@ -21,6 +23,7 @@ fn request(base: &RunRequest, line: &str) -> Result<RunRequest> {
         Selection {
             paths: vec![line.into()],
             test_name_pattern: None,
+            find_related_tests: false,
         }
     };
     // An empty runTestsByPath selection normally discovers the whole project.
@@ -29,8 +32,12 @@ fn request(base: &RunRequest, line: &str) -> Result<RunRequest> {
         "Expected at least one test file"
     );
     let mut run = base.clone();
-    run.patterns = selection.paths;
-    run.flags.run_tests_by_path = true;
+    run.flags.run_tests_by_path = !selection.find_related_tests;
+    if selection.find_related_tests {
+        run.flags.find_related_tests = selection.paths;
+    } else {
+        run.patterns = selection.paths;
+    }
     run.flags.json_output = true;
     if selection.test_name_pattern.is_some() {
         run.flags.test_name_pattern = selection.test_name_pattern;
@@ -98,7 +105,15 @@ mod tests {
         .unwrap();
         assert_eq!(selected.patterns, ["a.ts", "b.ts"]);
         assert_eq!(selected.flags.test_name_pattern.as_deref(), Some("one"));
+        let related = request(
+            &base,
+            r#"{"paths":["value.ts","other.ts"],"findRelatedTests":true}"#,
+        )
+        .unwrap();
+        assert_eq!(related.flags.find_related_tests, ["value.ts", "other.ts"]);
+        assert!(related.patterns.is_empty() && !related.flags.run_tests_by_path);
         let next = request(&base, "folder with spaces/example.test.ts").unwrap();
+        assert!(next.flags.find_related_tests.is_empty());
         assert_eq!(next.patterns, ["folder with spaces/example.test.ts"]);
         assert!(next.flags.run_tests_by_path && next.flags.run_in_band && next.flags.json_output);
         assert_eq!(next.flags.test_name_pattern.as_deref(), Some("default"));
@@ -107,6 +122,8 @@ mod tests {
             "  ",
             "{}",
             r#"{"paths":[]}"#,
+            r#"{"paths":[],"findRelatedTests":true}"#,
+            r#"{"paths":["a.ts"],"findRelatedTests":"false"}"#,
             r#"{"paths":[""]}"#,
             r#"{"paths":["a"],"unknown":true}"#,
         ] {

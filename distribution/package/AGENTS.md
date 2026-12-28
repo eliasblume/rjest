@@ -9,11 +9,13 @@
 - For repeated edits, keep `pnpm exec rjest --session --runInBand` open.
   Write a test file path and a newline to stdin. Read one JSON line per run.
   Multiple paths and name filters use `{"paths":["example.test.ts"],"testNamePattern":"adds"}`.
+  To select tests affected by a source edit, use `{"paths":["src/math.ts"],"findRelatedTests":true}`.
   Inspect each reply's `success`. Close stdin when finished. An earlier failure
   still sets exit status 1 after later runs pass.
 - In a persistent Node tool with this version installed, use
   `const tests = require('@eliasblume/rjest/rjest.cjs').openSession()`.
-  Call `await tests.run('example.test.ts')` after edits, then `await tests.close()`.
+  Call `await tests.run('example.test.ts')` for a test file or
+  `await tests.related('src/math.ts')` for a changed source file. Finish with `await tests.close()`.
   Pass `{ cwd, config }` for a different root or config. Reopen after env changes.
 - `--lazyImports` or `openSession({ lazyImports: true })` is an experimental
   local shortcut. Import-time errors or side effects can be deferred or skipped.

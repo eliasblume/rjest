@@ -37,13 +37,17 @@ async function check() {
     const source = fs.readFileSync('deferred.ts', 'utf8');
     fs.writeFileSync('deferred.ts', source.replace('= 1', '= 2'));
     fs.utimesSync('deferred.ts', before.atime, before.mtime);
-    const broken = await lazy.run('agent.test.ts');
+    const broken = await lazy.related('deferred.ts');
     assert.equal(broken.num_failed_tests, 2);
+    assert.equal(broken.test_results.length, 1);
     fs.writeFileSync('deferred.ts', source);
     const [bad, fixed] = await Promise.all([lazy.run([]), lazy.run(['agent.test.ts'], 'second')]);
     assert.equal(bad.success, false);
     assert.equal(fixed.num_passed_tests, 1);
     assert.equal(fixed.success, true);
+    const related = await normal.related(['state.ts', 'deferred.ts'], 'second');
+    assert.equal(related.num_passed_tests, 1);
+    assert.equal(related.test_results.length, 1);
   } finally {
     const statuses = await Promise.all([normal.close(), lazy.close()]);
     for (const file of ['agent.test.ts', 'subject.ts', 'deferred.ts', 'register.ts', 'state.ts'])
