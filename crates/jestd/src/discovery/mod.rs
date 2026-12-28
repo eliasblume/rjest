@@ -1,4 +1,5 @@
 use anyhow::Result;
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -260,45 +261,47 @@ impl TestDiscovery {
             .filter(|path| !path.exists())
             .cloned()
             .collect::<HashSet<_>>();
-        let resolver = ImportResolver {
-            root,
-            extensions: &self.config.module_file_extensions,
-            removed: &removed,
-        };
+        let resolver = ImportResolver::new(root, &self.config.module_file_extensions, &removed);
         let tests = self.find_tests_matching(patterns)?;
         let paths = tests
-            .iter()
+            .par_iter()
             .map(|path| path.canonicalize())
             .collect::<std::io::Result<Vec<_>>>()?;
         let mut pending = paths.clone();
         let mut seen = HashSet::new();
         let mut importers: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
-        while let Some(file) = pending.pop() {
-            if !seen.insert(file.clone()) || removed.contains(&file) {
-                continue;
-            }
-            if !matches!(
-                file.extension().and_then(|e| e.to_str()),
-                Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts")
-            ) {
-                continue;
-            }
-            let dependencies = match transformer.dependencies(&file, &resolver) {
-                Ok(dependencies) => dependencies,
-                Err(err) => {
-                    // The file itself and its importers are still selectable.
-                    // Do not abort the entire run for a broken unrelated file.
-                    tracing::warn!("Cannot collect imports for {}: {err}", file.display());
-                    continue;
-                }
-            };
-            for dependency in dependencies {
-                if dependency.starts_with(root) {
-                    importers
-                        .entry(dependency.clone())
-                        .or_default()
-                        .push(file.clone());
-                    pending.push(dependency);
+        // Work one level at a time. Deduplicate before doing any I/O and keep
+        // the original test order independent of the order readers finish in.
+        while !pending.is_empty() {
+            pending.retain(|file| {
+                !removed.contains(file)
+                    && matches!(
+                        file.extension().and_then(|e| e.to_str()),
+                        Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts")
+                    )
+                    && seen.insert(file.clone())
+            });
+            let edges: Vec<_> = pending
+                .par_iter()
+                .map(|file| {
+                    transformer
+                        .dependencies(file, &resolver)
+                        .unwrap_or_else(|err| {
+                            // A broken unrelated file must not abort the run.
+                            tracing::warn!("Cannot collect imports for {}: {err}", file.display());
+                            Vec::new()
+                        })
+                })
+                .collect();
+            for (file, dependencies) in std::mem::take(&mut pending).into_iter().zip(edges) {
+                for dependency in dependencies {
+                    if dependency.starts_with(root) {
+                        importers
+                            .entry(dependency.clone())
+                            .or_default()
+                            .push(file.clone());
+                        pending.push(dependency);
+                    }
                 }
             }
         }
@@ -612,6 +615,26 @@ mod tests {
                 .unwrap(),
             [a]
         );
+    }
+
+    #[test]
+    fn shared_imports_keep_package_edges_and_refresh_between_queries() {
+        let p = Project::new();
+        let a = p.write("a.test.js", "require('./shared');");
+        let b = p.write("b.test.js", "require('./middle');");
+        p.write("middle.js", "require('./shared');");
+        let expected = [a, b];
+        p.write("shared/package.json", r#"{"main":"one"}"#);
+        p.write("shared/one.js", "");
+        p.write("shared/two.js", "");
+        assert_eq!(p.related(&["shared/package.json"]), expected);
+        assert_eq!(p.related(&["shared/one.js"]), expected);
+        p.write("shared/package.json", r#"{"main":"two"}"#);
+        assert!(p.related(&["shared/one.js"]).is_empty());
+        assert_eq!(p.related(&["shared/two.js"]), expected);
+        p.write("shared.js", "");
+        assert!(p.related(&["shared/package.json"]).is_empty());
+        assert_eq!(p.related(&["shared.js"]), expected);
     }
 
     #[test]

@@ -1,25 +1,44 @@
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use swc_ecma_ast::{CallExpr, Callee, ExportAll, Expr, ImportDecl, Lit, NamedExport, Str};
 use swc_ecma_visit::{Visit, VisitWith};
 
-/// Cache both the request and the target. Adding a file can change the
-/// resolution of an unchanged importer (e.g. ./foo.js vs ./foo/index.js).
+/// Only the specifier is stable for the lifetime of the source hash.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Import {
     request: PathBuf,
-    pub target: Option<PathBuf>,
+}
+
+#[derive(Clone, Default)]
+struct Resolution {
+    package: Option<PathBuf>,
+    target: Option<PathBuf>,
 }
 
 /// Resolve local files as well as directory entry points. Only read
 /// package metadata inside the invocation root.
 pub(crate) struct Resolver<'a> {
-    pub root: &'a Path,
-    pub extensions: &'a [String],
-    pub removed: &'a std::collections::HashSet<PathBuf>,
+    root: &'a Path,
+    extensions: &'a [String],
+    removed: &'a HashSet<PathBuf>,
+    // Never carry these across discovery requests. Adding a sibling file can
+    // change the resolution of an unchanged import, including a previous miss.
+    resolved: Mutex<HashMap<OsString, Resolution>>,
 }
 
-impl Resolver<'_> {
+impl<'a> Resolver<'a> {
+    pub fn new(root: &'a Path, extensions: &'a [String], removed: &'a HashSet<PathBuf>) -> Self {
+        Self {
+            root,
+            extensions,
+            removed,
+            resolved: Mutex::default(),
+        }
+    }
+
     fn file(&self, path: &Path) -> Option<PathBuf> {
         if path.is_file() {
             return path.canonicalize().ok();
@@ -48,10 +67,10 @@ impl Resolver<'_> {
         })
     }
 
-    fn main_entry(&self, base: &Path, dependencies: &mut Vec<PathBuf>) -> Option<PathBuf> {
+    fn main_entry(&self, base: &Path, resolution: &mut Resolution) -> Option<PathBuf> {
         let package = self.file(&base.join("package.json"))?;
         if package.starts_with(self.root) {
-            dependencies.push(package.clone());
+            resolution.package = Some(package.clone());
         }
         if !package.starts_with(self.root) || !package.is_file() {
             return None;
@@ -62,15 +81,28 @@ impl Resolver<'_> {
             .or_else(|| self.with_extensions(&main.join("index")))
     }
 
-    pub(super) fn resolve(
-        &self,
-        import: &Import,
-        dependencies: &mut Vec<PathBuf>,
-    ) -> Option<PathBuf> {
+    pub(super) fn resolve(&self, import: &Import, dependencies: &mut Vec<PathBuf>) {
         let base = &import.request;
-        self.with_extensions(base)
-            .or_else(|| self.main_entry(base, dependencies))
-            .or_else(|| self.with_extensions(&base.join("index")))
+        // A trailing separator can affect extension probing, even though
+        // Path equality ignores it.
+        let key = base.as_os_str();
+        let cached = self.resolved.lock().unwrap().get(key).cloned();
+        let resolution = cached.unwrap_or_else(|| {
+            // Do filesystem I/O outside the lock, even if a concurrent reader
+            // might be looking up the same import.
+            let mut found = Resolution::default();
+            found.target = self
+                .with_extensions(base)
+                .or_else(|| self.main_entry(base, &mut found))
+                .or_else(|| self.with_extensions(&base.join("index")));
+            self.resolved
+                .lock()
+                .unwrap()
+                .insert(key.to_owned(), found.clone());
+            found
+        });
+        dependencies.extend(resolution.package);
+        dependencies.extend(resolution.target);
     }
 }
 
@@ -89,7 +121,6 @@ impl Imports<'_> {
         if path.starts_with(".") || path.starts_with("..") || path.is_absolute() {
             self.edges.push(Import {
                 request: self.dir.join(path),
-                target: None,
             });
         }
     }

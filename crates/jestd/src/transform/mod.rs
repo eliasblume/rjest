@@ -205,7 +205,6 @@ impl Transformer {
             crate::metrics::record_cache_miss();
             let (code, imports) = swc::compile_with_options(path, source, self.lazy_imports())?;
             result.code = Some(code);
-            // Keep any previously resolved targets from related-test queries.
             result.imports.get_or_insert(imports);
             self.cache.set(path, &result);
         } else {
@@ -217,24 +216,16 @@ impl Transformer {
     /// Parse dependencies without running code generation on the entire project.
     pub fn dependencies(&self, path: &Path, resolver: &ImportResolver) -> Result<Vec<PathBuf>> {
         let (source, mut result) = self.load(path)?;
-        let mut dirty = result.imports.is_none();
-        if dirty {
+        if result.imports.is_none() {
             crate::metrics::record_cache_miss();
             result.imports = Some(swc::imports(path, source)?);
+            self.cache.set(path, &result);
         } else {
             crate::metrics::record_cache_hit();
         }
         let mut dependencies = Vec::new();
-        for import in result.imports.iter_mut().flatten() {
-            let target = resolver.resolve(import, &mut dependencies);
-            if import.target != target {
-                dirty = true;
-                import.target = target;
-            }
-            dependencies.extend(import.target.clone());
-        }
-        if dirty {
-            self.cache.set(path, &result);
+        for import in result.imports.iter().flatten() {
+            resolver.resolve(import, &mut dependencies);
         }
         Ok(dependencies)
     }
