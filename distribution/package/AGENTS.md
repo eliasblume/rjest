@@ -6,6 +6,18 @@
 - Run `pnpm exec rjest --doctor` to check the platform, worker and runtime dependencies.
 - Start with `pnpm exec rjest --runTestsByPath path/to/file.test.ts --json`.
   Add `-t pattern` for one test. Use `--config path` for a non-default config.
+- For repeated edits, keep `pnpm exec rjest --session --runInBand` open.
+  Write a test file path and a newline to stdin. Read one JSON line per run.
+  Multiple paths and name filters use `{"paths":["example.test.ts"],"testNamePattern":"adds"}`.
+  Inspect each reply's `success`. Close stdin when finished. An earlier failure
+  still sets exit status 1 after later runs pass.
+- In a persistent Node tool with this version installed, use
+  `const tests = require('@eliasblume/rjest/rjest.cjs').openSession()`.
+  Call `await tests.run('example.test.ts')` after edits, then `await tests.close()`.
+  Pass `{ cwd, config }` for a different root or config. Reopen after env changes.
+- `--lazyImports` or `openSession({ lazyImports: true })` is an experimental
+  local shortcut. Import-time errors or side effects can be deferred or skipped.
+  Verify with ordinary imports before reporting success.
 - Use `pnpm exec rjest --ci --json` for a noninteractive full run.
   Parse stdout as JSON. Honor the exit code and `success` field. Inspect
   `test_results` and `coverage_report` for failures. An invalid invocation

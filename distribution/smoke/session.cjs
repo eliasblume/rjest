@@ -1,0 +1,57 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { openSession } = require('@eliasblume/rjest/rjest.cjs');
+
+async function check() {
+  process.env.RJEST_IDLE_TIMEOUT_SECS = '5';
+  fs.writeFileSync('state.ts', 'export const seen: string[] = [];');
+  fs.writeFileSync('register.ts', "import { seen } from './state'; seen.push('register');");
+  fs.writeFileSync('deferred.ts', "import { seen } from './state'; seen.push('import'); export const n = 1;");
+  fs.writeFileSync('subject.ts', [
+    "import './register';",
+    "import { seen } from './state';",
+    "import { n } from './deferred';",
+    "export const order = seen.join(',');",
+    'export function read() { return n; }',
+  ].join('\n'));
+  fs.writeFileSync('agent.test.ts', [
+    "import { order, read } from './subject';",
+    'test(order, () => expect(read()).toBe(1));',
+    "test('second', () => expect(read()).toBe(1));",
+  ].join('\n'));
+  const normal = openSession();
+  const lazy = openSession({ lazyImports: true });
+  try {
+    const first = await normal.run('agent.test.ts');
+    assert.equal(first.num_passed_tests, 2);
+    assert.equal(first.test_results[0].tests[0].name, 'register,import');
+    const fast = await lazy.run('agent.test.ts');
+    assert.equal(fast.num_passed_tests, 2);
+    assert.equal(fast.test_results[0].tests[0].name, 'register');
+    const again = await normal.run('agent.test.ts');
+    assert.equal(again.test_results[0].tests[0].name, 'register,import');
+    const before = fs.statSync('deferred.ts');
+    const source = fs.readFileSync('deferred.ts', 'utf8');
+    fs.writeFileSync('deferred.ts', source.replace('= 1', '= 2'));
+    fs.utimesSync('deferred.ts', before.atime, before.mtime);
+    const broken = await lazy.run('agent.test.ts');
+    assert.equal(broken.num_failed_tests, 2);
+    fs.writeFileSync('deferred.ts', source);
+    const [bad, fixed] = await Promise.all([lazy.run([]), lazy.run(['agent.test.ts'], 'second')]);
+    assert.equal(bad.success, false);
+    assert.equal(fixed.num_passed_tests, 1);
+    assert.equal(fixed.success, true);
+  } finally {
+    const statuses = await Promise.all([normal.close(), lazy.close()]);
+    for (const file of ['agent.test.ts', 'subject.ts', 'deferred.ts', 'register.ts', 'state.ts'])
+      fs.unlinkSync(file);
+    assert.deepEqual(statuses, [0, 1]);
+  }
+  await assert.rejects(normal.run('agent.test.ts'), /closed/);
+}
+
+check().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

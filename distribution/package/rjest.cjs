@@ -7,6 +7,61 @@ const { createHash } = require('node:crypto');
 const { createRequire } = require('node:module');
 const { spawnSync } = require('node:child_process');
 const pkg = require('./package.json');
+
+// A persistent agent can import this entry point without executing the CLI.
+// Only the pipes stay open. Each request still runs the selected tests.
+if (require.main !== module) {
+  exports.openSession = openSession;
+  return;
+}
+
+function openSession({ cwd = process.cwd(), config, lazyImports = false } = {}) {
+  const { spawn } = require('node:child_process');
+  const { createInterface } = require('node:readline');
+  const argv = [__filename, '--session', '--runInBand'];
+  if (lazyImports) argv.push('--lazyImports');
+  if (config) argv.push('--config', config);
+  const child = spawn(process.execPath, argv, {
+    cwd, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
+  });
+  const replies = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const pending = [];
+  let closed = false;
+  function fail(error) {
+    closed = true;
+    for (const item of pending.splice(0)) item.reject(error);
+    child.stdin.destroy();
+  }
+  child.on('error', fail);
+  child.stdin.on('error', fail);
+  child.stdout.on('error', fail);
+  replies.on('line', line => {
+    const item = pending.shift();
+    if (!item) return fail(new Error('Unexpected rjest session response'));
+    try { item.resolve(JSON.parse(line)); }
+    catch (error) { item.reject(error); fail(error); }
+  });
+  const exit = new Promise(resolve => child.once('close', code => {
+    fail(new Error('rjest session exited before replying'));
+    resolve(code ?? 1);
+  }));
+  return {
+    run(paths, testNamePattern) {
+      return new Promise((resolve, reject) => {
+        if (closed) throw new Error('rjest session is closed');
+        const line = JSON.stringify({ paths: Array.isArray(paths) ? paths : [paths], testNamePattern });
+        pending.push({ resolve, reject });
+        child.stdin.write(line + '\n');
+      });
+    },
+    close() {
+      if (!closed) child.stdin.end();
+      closed = true;
+      return exit;
+    },
+  };
+}
+
 const args = process.argv.slice(2);
 const win = process.platform === 'win32';
 const target = process.platform + '-' + process.arch;
@@ -59,6 +114,8 @@ function main() {
     return 0;
   }
   if (args.includes('--fallback-to-jest') || /^(true|1|yes)$/i.test(process.env.RJEST_FALLBACK || '')) {
+    if (args.includes('--session')) throw Error('Sessions require the native runner.');
+    if (args.includes('--lazyImports')) throw Error('Lazy imports require the native runner.');
     let fallback;
     try {
       fallback = project.resolve('jest/bin/jest');

@@ -49,6 +49,10 @@ assert.equal(invoke('--ci','--runInBand','--json').num_passed_tests,1);
 // Captured commands must return promptly while the local worker stays alive.
 // Exercise the installed package on both Windows and Linux.
 delete process.env.CI;
+const sessionCheck = spawnSync(process.execPath, ['session.cjs'], {
+  cwd: __dirname, encoding: 'utf8', windowsHide: true, timeout: 60000,
+});
+assert.equal(sessionCheck.status, 0, String(sessionCheck.error || '') + sessionCheck.stderr);
 fs.writeFileSync('sample.test.ts', `
   test('worker ' + process.pid + ' ' + process.env.RUNNER_SAMPLE, () => {
     expect(1).toBe(1);
