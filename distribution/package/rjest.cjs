@@ -16,12 +16,22 @@ const project = createRequire(path.resolve('package.json'));
 // Workers and config loaders inherit their environment from jestd. Don't
 // reuse a daemon with a stale test environment, e.g. a different DB URL.
 // Ignore per-command shell and package-manager bookkeeping.
+const localBin = path.resolve('node_modules/.bin');
 const context = Object.keys(process.env)
-  .filter(key => !/^(?:_|SHLVL|OLDPWD|PROMPT|PNPM_SCRIPT_SRC_DIR|PNPM_PACKAGE_NAME|npm_lifecycle_.*|npm_package_.*|npm_command|npm_config_(?:argv|node_gyp))$/i.test(key))
+  .filter(key => !/^(?:_|SHLVL|OLDPWD|PROMPT|CODEX_TOOL_CALL_ID|PNPM_SCRIPT_SRC_DIR|PNPM_PACKAGE_NAME|npm_lifecycle_.*|npm_package_.*|npm_command|npm_config_(?:argv|node_gyp))$/i.test(key))
   .sort().map(key => {
     const value = process.env[key];
     if (key.toUpperCase() !== 'PATH') return [key, value];
-    return ['PATH', value.split(path.delimiter).filter(dir => path.basename(dir) !== 'node-gyp-bin')];
+    // pnpm exec may prepend ./node_modules/.bin where pnpm run uses an
+    // absolute path. Preserve the order and identity of other PATH entries.
+    const dirs = [];
+    for (const dir of value.split(path.delimiter)) {
+      if (path.basename(dir) === 'node-gyp-bin') continue;
+      if (path.basename(dir) === '.bin' && path.resolve(dir) === localBin) {
+        if (dirs.at(-1) !== localBin) dirs.push(localBin);
+      } else dirs.push(dir);
+    }
+    return ['PATH', dirs];
   });
 const id = createHash('sha256').update(JSON.stringify([
   os.userInfo().username, fs.realpathSync.native('.'), __dirname, pkg.version,

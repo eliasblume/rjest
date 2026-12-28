@@ -59,8 +59,14 @@ const worker = (...args) => {
   assert.equal(result.num_passed_tests, 1);
   return result.test_results[0].tests[0].name;
 };
+const originalPath = process.env.PATH;
+const originalCall = process.env.CODEX_TOOL_CALL_ID;
 try {
+  process.env.CODEX_TOOL_CALL_ID = 'first';
+  process.env.PATH = originalPath + path.delimiter + './node_modules/.bin';
   const first = worker();
+  process.env.CODEX_TOOL_CALL_ID = 'second';
+  process.env.PATH = originalPath + path.delimiter + path.resolve('node_modules/.bin');
   assert.equal(worker(), first);
   assert.notEqual(worker('--ci'), first);
   assert.equal(worker(), first);
@@ -73,8 +79,11 @@ try {
   }
 } finally {
   pnpm(['exec','rjest','--daemon-stop']);
+  assert.match(pnpm(['exec','rjest','--daemon-status']), /not running/);
+  process.env.PATH = originalPath;
+  if (originalCall === undefined) delete process.env.CODEX_TOOL_CALL_ID;
+  else process.env.CODEX_TOOL_CALL_ID = originalCall;
 }
-assert.match(pnpm(['exec','rjest','--daemon-status']), /not running/);
 fs.writeFileSync('sample.test.ts',"test('fails',()=>expect(1).toBe(2));");
 const failed = JSON.parse(pnpm(['exec','rjest','--ci','--json'], __dirname, 1));
 assert.equal(failed.num_failed_tests,1);
