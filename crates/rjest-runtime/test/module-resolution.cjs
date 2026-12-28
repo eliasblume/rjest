@@ -81,6 +81,23 @@ test('warm local modules get fresh exports and see equal-length edits', (t) => {
   assert.equal(suite().require('./shared').value, 2);
 });
 
+test('mapper misses are scoped to ordered rules and mapped paths stay live', (t) => {
+  const { write, suite } = project(t);
+  write('input.ts', 'module.exports = 1');
+  write('one.ts', 'module.exports = 2');
+  write('two.ts', 'module.exports = 3');
+  const other = { '^unused$': './one' };
+  const exact = { '^\\./input$': ['./missing', './one'] };
+  const broad = { '^\\./(.*)$': './two' };
+  assert.equal(suite(undefined, other).require('./input'), 1);
+  assert.equal(suite(undefined, { ...exact, ...broad }).require('./input'), 2);
+  assert.equal(suite(undefined, { ...broad, ...exact }).require('./input'), 3);
+  assert.equal(suite(undefined, exact).require('./input'), 2);
+  write('missing.ts', 'module.exports = 4');
+  assert.equal(suite(undefined, exact).require('./input'), 4);
+  assert.equal(suite(undefined, other).require('./input'), 1);
+});
+
 test('a lossy UTF-8 conversion cannot hide a change from the transformer', (t) => {
   const { write, suite } = project(t);
   const file = write('value.ts', 'module.exports = "\uFFFD"');
@@ -184,14 +201,28 @@ test('stable metadata skips reads until a status change or reset', (t) => {
   // real timestamp to age or depending on the host filesystem's resolution.
   const id = require.resolve('../src/modules.cjs');
   const saved = require.cache[id];
-  const { statSync, readFileSync } = fs;
+  const { statSync, readFileSync, readdirSync } = fs;
+  const dir = path.dirname(file);
+  let directoryTime = 1n;
+  let listings = 0;
   let ctimeNs = 1n;
   let reads = 0;
   let create;
   try {
-    fs.statSync = (name, opts) => name === file && opts?.bigint
-      ? { dev: 1n, ino: 2n, size: 25n, ctimeNs, mtimeNs: 1n, isFile: () => true }
-      : statSync(name, opts);
+    fs.statSync = (name, opts) => {
+      if (opts?.bigint && name === file) {
+        return { dev: 1n, ino: 2n, size: 25n, ctimeNs, mtimeNs: 1n, isFile: () => true };
+      }
+      if (opts?.bigint && name === dir) {
+        if (!directoryTime) throw new Error('stat unavailable');
+        return { dev: 1n, ino: 3n, size: 8n, ctimeNs: directoryTime, mtimeNs: 1n, isDirectory: () => true };
+      }
+      return statSync(name, opts);
+    };
+    fs.readdirSync = (name, ...args) => {
+      if (name === dir) listings++;
+      return readdirSync(name, ...args);
+    };
     fs.readFileSync = (name, ...args) => {
       if (name === file) reads++;
       return readFileSync(name, ...args);
@@ -200,6 +231,7 @@ test('stable metadata skips reads until a status change or reset', (t) => {
     create = require(id).createModules;
   } finally {
     require.cache[id] = saved;
+    fs.readdirSync = readdirSync;
     fs.readFileSync = readFileSync;
     fs.statSync = statSync;
   }
@@ -217,9 +249,22 @@ test('stable metadata skips reads until a status change or reset', (t) => {
   const last = suite();
   assert.equal(last.require('./value').n, 2);
   assert.equal(reads, 2);
+  assert.equal(listings, 1);
   last.jest.resetModules();
   assert.equal(last.require('./value').n, 2);
   assert.equal(reads, 3);
+  assert.equal(listings, 2);
+  const js = write('value.js', 'module.exports = { n: 3 }');
+  directoryTime++;
+  assert.equal(suite().require('./value').n, 3);
+  assert.equal(listings, 3);
+  fs.unlinkSync(js);
+  directoryTime++;
+  assert.equal(suite().require('./value').n, 2);
+  assert.equal(listings, 4);
+  directoryTime = 0n;
+  assert.equal(suite().require('./value').n, 2);
+  assert.equal(listings, 5);
 });
 
 test('the file cache notices edits, atomic replacement and removal', (t) => {

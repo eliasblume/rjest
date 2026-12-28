@@ -137,7 +137,7 @@ Each mode has a separate transform cache. Modules loaded inside
 use eager code so their dependencies initialize in the correct module registry.
 
 - `RJEST_EXPERIMENTAL_FILE_CACHE=1` lets a warm worker reuse compiled functions
-  for unchanged local files after checking device, inode, size, change time and
+  and directory listings after checking device, inode, size, change time and
   modification time. Recent changes and `jest.resetModules()` force source reads.
   Use this only on local filesystems with reliable file identities and change
   timestamps. Keep the default byte checks on shared mounts or where metadata

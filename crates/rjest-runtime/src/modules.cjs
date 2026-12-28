@@ -24,12 +24,18 @@ Object.defineProperty(testError, Symbol.hasInstance, {
 const compiled = new Map();
 const maxCompiledModules = 2048;
 const now = Date.now;
-function fileStamp(file) {
-  const stat = statSync(file, { bigint: true });
+function fileStamp(file, directory = false) {
+  let stat;
+  try {
+    stat = statSync(file, { bigint: true });
+  } catch {
+    // A metadata failure is a cache miss. Let the ordinary read decide.
+    return undefined;
+  }
   // Avoid trusting timestamps that might still share a filesystem clock tick
   // with an edit. Use the real clock even inside a test using fake timers.
   const cutoff = BigInt(now() - 2000) * 1000000n;
-  if (stat.isFile() && stat.ino && stat.ctimeNs > 0n &&
+  if ((directory ? stat.isDirectory() : stat.isFile()) && stat.ino && stat.ctimeNs > 0n &&
       stat.ctimeNs < cutoff && stat.mtimeNs < cutoff) return stat;
 }
 function sameFile(a, b) {
@@ -76,20 +82,32 @@ function compileSource(source, file) {
   );
 }
 
-// A directory listing belongs to one suite. Keep directories distinct from
-// files so that a folder named "a" does not mask a sibling "a.ts".
+// Keep directories distinct from files so a folder named "a" cannot mask
+// a sibling "a.ts". The optional file cache validates directory identity and
+// metadata once per suite before reusing a successful listing.
+const directoryCache = new Map();
 function listing(dir, directories) {
-  let names = directories.get(dir);
+  let names = directories.local.get(dir);
   if (!names) {
     names = new Map();
     try {
-      for (const item of readdirSync(dir, { withFileTypes: true })) {
-        names.set(item.name, item);
+      const stamp = directories.track ? fileStamp(dir, true) : undefined;
+      const cached = stamp && directoryCache.get(dir);
+      if (cached && sameFile(stamp, cached.stamp)) {
+        names = cached.names;
+      } else {
+        for (const item of readdirSync(dir, { withFileTypes: true })) {
+          names.set(item.name, item);
+        }
+        if (stamp && names.size <= 512) {
+          if (directoryCache.size >= 256) directoryCache.delete(directoryCache.keys().next().value);
+          directoryCache.set(dir, { stamp, names });
+        }
       }
     } catch {
       // Fall back to the native resolver, including its error handling.
     }
-    directories.set(dir, names);
+    directories.local.set(dir, names);
   }
   return names;
 }
@@ -156,9 +174,21 @@ function rules(entries) {
   ]);
 }
 
+// Most requests never match a mapping rule. Reuse those regex results when
+// the ordered mapper is unchanged. Always resolve targets against the current
+// filesystem and preserve the suite's own mock and alias registries.
+let mapping;
+function mapperFor(entries) {
+  const key = JSON.stringify(entries ?? {});
+  if (mapping?.key !== key) {
+    mapping = { key, rules: rules(entries), misses: new Set() };
+  }
+  return mapping;
+}
+
 // Only skip an extra require.resolve for dependencies still loaded by Node.
 // Node owns the exports and resolves the actual require. Do not retain local
-// modules, mock objects, mapper results, or negative lookups across suites.
+// modules, mock objects or results of failed filesystem lookups.
 const packagePaths = new Map();
 const packageSegment = path.sep + 'node_modules' + path.sep;
 const maxPackagePaths = 4096;
@@ -187,16 +217,19 @@ function createModules({
   const prepared = !coverage && preload
     ? new Map(preload.map(([file, contents, code]) => [file, { contents, code }]))
     : undefined;
-  let trackFiles = !coverage && process.env.RJEST_EXPERIMENTAL_FILE_CACHE === '1';
-  const directories = new Map();
-  const mapper = rules(config.module_name_mapper);
+  const directories = {
+    local: new Map(),
+    track: !coverage && process.env.RJEST_EXPERIMENTAL_FILE_CACHE === '1',
+  };
+  const mapper = mapperFor(config.module_name_mapper);
   const transforms = rules(config.transform);
   const projectFile = path.join(config.root_dir, 'package.json');
   const project = createRequire(projectFile);
   const aliases = new Map();
   function mapped(id) {
+    if (!mapper.rules.length || mapper.misses.has(id)) return null;
     if (aliases.has(id)) return aliases.get(id);
-    for (const [pattern, targets] of mapper) {
+    for (const [pattern, targets] of mapper.rules) {
       const match = pattern.exec(id);
       if (!match) continue;
       for (const target of targets) {
@@ -211,7 +244,8 @@ function createModules({
       }
       throw new Error('Cannot resolve mapped module ' + id + ' using ' + targets.join(', '));
     }
-    aliases.set(id, null);
+    if (mapper.misses.size >= 4096) mapper.misses.clear();
+    mapper.misses.add(id);
     return null;
   }
   function compileAsset(file, [name, transformerConfig = {}]) {
@@ -304,7 +338,7 @@ function createModules({
         else {
           const forceEager = file !== entry && lazyImports && !deferred;
           if (file !== entry && !forceEager) onDependency?.(file);
-          fn = compile(file, entry, code, transform, trackFiles, prepared, deferred, forceEager);
+          fn = compile(file, entry, code, transform, directories.track, prepared, deferred, forceEager);
         }
         mod.require = child.require;
         fn.call(
@@ -359,8 +393,8 @@ function createModules({
       },
       resetModules() {
         deferred = false;
-        trackFiles = false;
-        directories.clear();
+        directories.track = false;
+        directories.local.clear();
         packagePaths.clear();
         aliases.clear();
         modules.clear();
