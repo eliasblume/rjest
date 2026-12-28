@@ -13,6 +13,31 @@ process.stdout.write = process.stderr.write.bind(process.stderr);
 process.env.NODE_ENV ??= 'test';
 process.env.JEST_WORKER_ID ??= '1';
 
+// Spreading process.env loses Windows' case-insensitive lookup. Preserve the
+// actual spelling for enumeration and child processes without mutating the
+// worker's environment when a suite sets or deletes an alias.
+function suiteEnvironment(env) {
+  const copy = { ...env };
+  if (process.platform !== 'win32') return copy;
+  const names = new Map(Object.keys(copy).map(key => [key.toUpperCase(), key]));
+  const resolve = key => typeof key === 'string' ? names.get(key.toUpperCase()) ?? key : key;
+  return new Proxy(copy, {
+    get: (target, key) => Reflect.get(target, resolve(key)),
+    has: (target, key) => Reflect.has(target, resolve(key)),
+    set(target, key, value) {
+      const name = resolve(key);
+      if (!Reflect.set(target, name, value)) return false;
+      if (typeof name === 'string') names.set(name.toUpperCase(), name);
+      return true;
+    },
+    deleteProperty(target, key) {
+      if (!Reflect.deleteProperty(target, resolve(key))) return false;
+      if (typeof key === 'string') names.delete(key.toUpperCase());
+      return true;
+    },
+  });
+}
+
 // Accessing a Node stream can switch a Unix pipe into nonblocking mode.
 // Retry only the interrupted operation. Abandoning a partial transform
 // would leave its reply in the pipe for the next suite.
@@ -110,7 +135,7 @@ async function run({ path, code, config = {}, learn, preload, lazy_imports }) {
     });
   }
   try {
-    process.env = { ...env };
+    process.env = suiteEnvironment(env);
     config = { root_dir: require('node:path').dirname(path), setup_files: [], setup_files_after_env: [], ...config };
     if (config.ci) process.env.CI = 'true';
     if (config.coverage_dir)
