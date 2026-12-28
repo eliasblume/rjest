@@ -43,21 +43,23 @@ function sameFile(a, b) {
     a.ctimeNs === b.ctimeNs && a.mtimeNs === b.mtimeNs;
 }
 function compile(file, entry, code, transform, trackFiles, prepared, lazy, forceEager) {
-  const prior = compiled.get(file);
-  const cached = prior?.lazy === lazy ? prior : undefined;
+  // An ordinary verification run can share a worker with a deferred session.
+  // Keep both forms under one size limit. A real path cannot contain NUL.
+  const key = lazy ? '\0' + file : file;
+  const cached = compiled.get(key);
   const stamp = trackFiles && file !== entry ? fileStamp(file) : undefined;
   if (sameFile(stamp, cached?.stamp)) {
-    compiled.delete(file);
-    compiled.set(file, cached);
+    compiled.delete(key);
+    compiled.set(key, cached);
     return cached.fn;
   }
   const contents = file === entry ? code : readFileSync(file, 'utf8');
-  compiled.delete(file);
+  compiled.delete(key);
   // Invalid UTF-8 can decode to the same replacement characters as valid
   // source. In that case let the native transformer validate the bytes.
   if (cached && cached.contents === contents && !contents.includes('\uFFFD')) {
     cached.stamp = stamp;
-    compiled.set(file, cached);
+    compiled.set(key, cached);
     return cached.fn;
   }
   const hint = !forceEager && prepared?.get(file);
@@ -70,7 +72,7 @@ function compile(file, entry, code, transform, trackFiles, prepared, lazy, force
   }
   const fn = compileSource(source, file);
   if (compiled.size >= maxCompiledModules) compiled.delete(compiled.keys().next().value);
-  compiled.set(file, { contents, fn, lazy, stamp: stamp && !contents.includes('\uFFFD') ? stamp : undefined });
+  compiled.set(key, { contents, fn, stamp: stamp && !contents.includes('\uFFFD') ? stamp : undefined });
   return fn;
 }
 

@@ -116,16 +116,25 @@ test('a lossy UTF-8 conversion cannot hide a change from the transformer', (t) =
   assert.throws(() => next.require('./value'), /invalid source/);
 });
 
-test('switching import modes discards incompatible compiled functions', (t) => {
+test('switching import modes reuses compatible functions and checks both after edits', (t) => {
   const { write, suite } = project(t);
   write('shared.ts', 'export const value = 1');
-  for (const lazyImports of [false, true, false]) {
+  const calls = [];
+  function run(lazyImports, value) {
     const current = suite(undefined, {}, {
       lazyImports,
-      transform: () => 'module.exports = ' + lazyImports,
+      transform: () => {
+        calls.push(lazyImports);
+        return 'module.exports = ' + JSON.stringify({ lazyImports, value });
+      },
     });
-    assert.equal(current.require('./shared'), lazyImports);
+    assert.deepEqual(current.require('./shared'), { lazyImports, value });
   }
+  for (const mode of [false, true, false, true]) run(mode, 1);
+  assert.deepEqual(calls, [false, true]);
+  write('shared.ts', 'export const value = 2');
+  for (const mode of [true, false, true, false]) run(mode, 2);
+  assert.deepEqual(calls, [false, true, true, false]);
 });
 
 test('isolated graphs use eager code even if the outer cache is deferred', async (t) => {

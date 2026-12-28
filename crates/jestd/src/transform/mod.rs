@@ -311,7 +311,7 @@ mod tests {
         );
         let pkg = compile("import { read } from 'package'; export const run = () => read();");
         assert!(
-            pkg.contains("require.__rjestImport(") && !pkg.contains("const data ="),
+            pkg.contains("require.__rjestImport(") && !pkg.contains("().read"),
             "{pkg}"
         );
         let stars = "export * from './a'; export * from '../b';";
