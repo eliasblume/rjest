@@ -35,10 +35,13 @@ pnpm exec rjest --daemon-stop
 In CI, install from the lockfile with `pnpm install --frozen-lockfile`.
 CI starts an isolated daemon
 and stops it at the end of the command unless you set `RJEST_SOCKET`.
-Interactive commands reuse a daemon scoped to the current directory and version.
-On Windows, redirected commands also stop their daemon on exit so tools
-capturing output receive end-of-file promptly.
-Use `--daemon-restart` after changing environment variables.
+Local commands start the daemon automatically, including when an agent captures
+output on Windows. Repeated runs reuse the worker in the same project, package
+version, Node installation and test environment. The daemon exits after five
+minutes without a request. Running tests do not count as idle time.
+Use `pnpm exec rjest --daemon-stop` to stop it early. To change the timeout, set
+`RJEST_IDLE_TIMEOUT_SECS` to a positive number of seconds. An explicit
+`RJEST_SOCKET` keeps the caller in control of the daemon lifetime.
 
 The native worker targets Node projects. For custom environments and
 unsupported transforms install Jest separately with `pnpm add -D jest` and use `pnpm exec jest` or `--fallback-to-jest`.

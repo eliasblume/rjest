@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::client;
 
-const MAX_START_ATTEMPTS: u32 = 50;
+const MAX_START_ATTEMPTS: u32 = 53;
 const START_POLL_INTERVAL_MS: u64 = 100;
 const MAX_STOP_ATTEMPTS: u32 = 30;
 const STOP_POLL_INTERVAL_MS: u64 = 100;
@@ -37,7 +37,8 @@ pub fn ensure_running() -> Result<()> {
                 if attempt > MAX_START_ATTEMPTS {
                     anyhow::bail!("Daemon failed to start within timeout")
                 }
-                thread::sleep(Duration::from_millis(START_POLL_INTERVAL_MS));
+                let delay = (10 << (attempt - 1).min(4)).min(START_POLL_INTERVAL_MS);
+                thread::sleep(Duration::from_millis(delay));
                 if client::ping()? {
                     return Ok(());
                 }
@@ -72,7 +73,9 @@ fn start() -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        // Even with null stdio, other inheritable handles can keep the
+        // calling agent's redirected output pipes open until jestd exits.
+        command.creation_flags(0x08000000).inherit_handles(false); // CREATE_NO_WINDOW
     }
     command
         .stdin(Stdio::null())

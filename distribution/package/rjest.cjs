@@ -13,17 +13,26 @@ const target = process.platform + '-' + process.arch;
 const folder = path.join(__dirname, 'bin', target);
 const binary = name => path.join(folder, name + (win ? '.exe' : ''));
 const project = createRequire(path.resolve('package.json'));
+// Workers and config loaders inherit their environment from jestd. Don't
+// reuse a daemon with a stale test environment, e.g. a different DB URL.
+// Ignore per-command shell and package-manager bookkeeping.
+const context = Object.keys(process.env)
+  .filter(key => !/^(?:_|SHLVL|OLDPWD|PROMPT|PNPM_SCRIPT_SRC_DIR|PNPM_PACKAGE_NAME|npm_lifecycle_.*|npm_package_.*|npm_command|npm_config_(?:argv|node_gyp))$/i.test(key))
+  .sort().map(key => {
+    const value = process.env[key];
+    if (key.toUpperCase() !== 'PATH') return [key, value];
+    return ['PATH', value.split(path.delimiter).filter(dir => path.basename(dir) !== 'node-gyp-bin')];
+  });
 const id = createHash('sha256').update(JSON.stringify([
   os.userInfo().username, fs.realpathSync.native('.'), __dirname, pkg.version,
+  fs.realpathSync.native(process.execPath), process.version, context,
 ])).digest('hex').slice(0, 20);
 const env = { ...process.env, RJEST_FALLBACK: '0' };
 env.PATH = path.dirname(process.execPath) + path.delimiter + env.PATH;
-// A persistent Windows daemon can inherit the caller's redirected handles.
-// Closing it before returning lets buffered command runners observe EOF.
-const captured = win && (!process.stdout.isTTY || !process.stderr.isTTY);
 const temporary = !env.RJEST_SOCKET &&
-  (captured || args.includes('--ci') || /^(1|true)$/i.test(env.CI || '')) &&
+  (args.includes('--ci') || !/^(0|false|)$/i.test(env.CI || '')) &&
   !args.some(arg => arg.startsWith('--daemon-') || ['--help','--version','--doctor'].includes(arg));
+if (!temporary && !env.RJEST_SOCKET) env.RJEST_IDLE_TIMEOUT_SECS ||= '300';
 const key = 'rjest-' + id + (temporary ? '-' + process.pid : '');
 env.RJEST_SOCKET ||= win ? '\\\\.\\pipe\\' + key : path.join(os.tmpdir(), key + '.sock');
 const scratch = temporary && !env.RJEST_CACHE_DIR ? fs.mkdtempSync(path.join(os.tmpdir(), 'rjest-cache-')) : null;

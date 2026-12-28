@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use nng::options::{Options, RecvTimeout};
 use nng::{Protocol, Socket};
 use rjest_protocol::{
     ipc_address, CacheStats as ProtoCacheStats, ErrorCode, ErrorResponse, HealthResponse, Request,
@@ -138,10 +139,9 @@ impl DaemonState {
             .lock()
             .map_err(|e| anyhow::anyhow!("Worker pool lock poisoned: {}", e))?;
 
-        if pool
-            .as_ref()
-            .is_none_or(|p| p.max_workers() < WorkerPool::limit(max_workers))
-        {
+        if let Some(existing) = pool.as_mut() {
+            existing.grow_to(max_workers);
+        } else {
             // Get or cache worker script path
             let worker_script = {
                 let mut script = self
@@ -163,7 +163,7 @@ impl DaemonState {
     /// Pre-spawn workers on daemon start for fast first request
     fn prewarm_workers(&self) {
         info!("Pre-warming worker pool...");
-        if let Err(e) = self.ensure_pool(4) {
+        if let Err(e) = self.ensure_pool(1) {
             warn!("Failed to pre-warm workers: {}", e);
         }
     }
@@ -264,6 +264,14 @@ impl DaemonState {
     }
 }
 
+fn idle_timeout(value: Option<&str>) -> Option<Duration> {
+    value?
+        .parse::<u32>()
+        .ok()
+        .filter(|s| *s > 0 && *s <= i32::MAX as u32 / 1000)
+        .map(|s| Duration::from_secs(s.into()))
+}
+
 /// Run the daemon RPC server
 pub async fn run() -> Result<()> {
     let state = Arc::new(DaemonState::new());
@@ -271,6 +279,10 @@ pub async fn run() -> Result<()> {
     // NNG handles stale IPC endpoints at bind time. Never unlink another
     // job's socket or a live daemon listening on this address.
     let socket = Socket::new(Protocol::Rep0).context("Failed to create nng socket")?;
+    // The REP loop only receives between requests. A long-running test or
+    // watch poll can never time out while we are executing it.
+    let idle = idle_timeout(std::env::var("RJEST_IDLE_TIMEOUT_SECS").ok().as_deref());
+    socket.set_opt::<RecvTimeout>(idle)?;
 
     let addr = ipc_address();
     socket.listen(&addr).context("Failed to bind socket")?;
@@ -286,9 +298,12 @@ pub async fn run() -> Result<()> {
 
     // Background thread to cleanup idle workers every 30 seconds
     {
-        let state_clone = Arc::clone(&state);
+        let weak = Arc::downgrade(&state);
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(30));
+            let Some(state_clone) = weak.upgrade() else {
+                break;
+            };
             let lifecycle = match state_clone.lifecycle.lock() {
                 Ok(l) => *l,
                 Err(_) => break,
@@ -343,6 +358,10 @@ pub async fn run() -> Result<()> {
                         error!("Failed to send response: {}", e);
                     }
                 }
+            }
+            Err(nng::Error::TimedOut) if idle.is_some() => {
+                info!("No requests during idle timeout, stopping daemon");
+                break;
             }
             Err(e) => {
                 let lifecycle = match state.lifecycle.lock() {
@@ -1176,7 +1195,7 @@ async fn execute_single_project_tests(
     } else {
         None
     };
-    state.ensure_pool(max_workers)?;
+    state.ensure_pool(max_workers.min(transforms.len()))?;
 
     // Files that failed to transform count as failed suites towards bail
     let bail = effective_bail(request.flags.bail, config.bail);
@@ -1513,6 +1532,14 @@ mod tests {
     use super::*;
     use crate::worker::TestResult;
     use std::path::PathBuf;
+
+    #[test]
+    fn idle_timeout_is_optional_and_bounded_by_nng_milliseconds() {
+        assert_eq!(idle_timeout(Some("300")), Some(Duration::from_secs(300)));
+        for value in [None, Some("0"), Some("abc"), Some("2147484")] {
+            assert_eq!(idle_timeout(value), None);
+        }
+    }
 
     fn create_test_result(status: &str, duration_ms: u64) -> TestResult {
         TestResult {

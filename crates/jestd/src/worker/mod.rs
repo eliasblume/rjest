@@ -119,29 +119,13 @@ struct Worker {
 
 impl Worker {
     fn spawn(worker_script: &Path, id: u32) -> Result<Self> {
-        // Check if Node.js is available
-        let node_path = crate::node_command()
-            .arg("--version")
-            .output()
-            .context("Failed to execute Node.js. Is Node.js installed and in PATH?")?;
-
-        if !node_path.status.success() {
-            anyhow::bail!(
-                "Node.js is installed but returned non-zero exit code: {}",
-                node_path.status
-            );
-        }
-
         let process = crate::node_command()
             .arg(worker_script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
-            .context(format!(
-                "Failed to spawn worker process (node version: {})",
-                String::from_utf8_lossy(&node_path.stdout).trim()
-            ))?;
+            .context("Failed to start Node.js worker. Is node installed and in PATH?")?;
 
         Ok(Self {
             process,
@@ -412,37 +396,36 @@ impl WorkerPool {
             get_max_workers_from_env()
         );
 
-        let mut workers = Vec::with_capacity(effective_workers);
-
-        // Pre-spawn workers
-        for id in 0..effective_workers {
-            match Worker::spawn(&worker_script, id as u32) {
-                Ok(worker) => workers.push(Arc::new(Mutex::new(worker))),
-                Err(e) => warn!("Failed to spawn worker: {}", e),
-            }
-        }
-
-        anyhow::ensure!(!workers.is_empty(), "No Node workers could be started");
-        info!("Spawned {} workers", workers.len());
-
-        let pool = Self {
-            workers,
+        let mut pool = Self {
+            workers: Vec::with_capacity(effective_workers),
             max_workers: effective_workers,
             worker_script,
         };
-
-        // Warm up all workers in parallel
-        pool.warmup_workers();
-
+        pool.grow_to(effective_workers);
+        anyhow::ensure!(!pool.workers.is_empty(), "No Node workers could be started");
         Ok(pool)
     }
 
-    /// Send ping to all workers to warm them up
-    fn warmup_workers(&self) {
+    /// Grow on demand without replacing an already warm worker.
+    pub fn grow_to(&mut self, requested: usize) {
         use std::thread;
 
-        let handles: Vec<_> = self
-            .workers
+        let count = Self::limit(requested);
+        let existing = self.workers.len();
+        if existing >= count {
+            return;
+        }
+        self.max_workers = self.max_workers.max(count);
+        for id in existing..count {
+            match Worker::spawn(&self.worker_script, id as u32) {
+                Ok(worker) => self.workers.push(Arc::new(Mutex::new(worker))),
+                Err(e) => {
+                    warn!("Failed to spawn worker: {}", e);
+                    break;
+                }
+            }
+        }
+        let handles: Vec<_> = self.workers[existing..]
             .iter()
             .map(|worker_arc| {
                 let worker = Arc::clone(worker_arc);
@@ -467,21 +450,15 @@ impl WorkerPool {
     pub fn cleanup_idle_workers(&mut self) {
         let initial_count = self.workers.len();
 
-        // Keep at least 1 worker, remove idle ones
-        self.workers.retain(|worker_arc| {
-            if let Ok(worker) = worker_arc.lock() {
-                // Keep if not idle or if it's the last worker
-                !worker.is_idle()
-            } else {
-                false // Remove if can't lock (shouldn't happen)
-            }
-        });
-
-        // Ensure at least 1 worker remains (but don't exceed max_workers)
-        if self.workers.is_empty() && initial_count > 0 && self.workers.len() < self.max_workers {
-            if let Ok(worker) = Worker::spawn(&self.worker_script, 0) {
-                self.workers.push(Arc::new(Mutex::new(worker)));
-            }
+        // Serial runs always use the first worker. Keep its module cache and
+        // trim idle workers at the tail so worker IDs stay contiguous.
+        while self.workers.len() > 1
+            && self
+                .workers
+                .last()
+                .is_some_and(|worker| worker.lock().is_ok_and(|w| w.is_idle()))
+        {
+            self.workers.pop();
         }
 
         let removed = initial_count.saturating_sub(self.workers.len());

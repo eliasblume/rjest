@@ -46,10 +46,35 @@ assert.equal(invoke('--ci','--runInBand','--json').num_passed_tests,2);
 fs.writeFileSync('large.ts', "export const message: string = '" + 'x'.repeat(160000) + "';");
 fs.writeFileSync('sample.test.ts', "void process.stdin; const {message} = require('./large'); test(message,()=>expect(message.length).toBe(160000));");
 assert.equal(invoke('--ci','--runInBand','--json').num_passed_tests,1);
-if (process.platform === 'win32') {
-  delete process.env.CI;
-  assert.equal(invoke('--runInBand','--json').num_passed_tests,1);
+// Captured commands must return promptly while the local worker stays alive.
+// Exercise the installed package on both Windows and Linux.
+delete process.env.CI;
+fs.writeFileSync('sample.test.ts', `
+  test('worker ' + process.pid + ' ' + process.env.RUNNER_SAMPLE, () => {
+    expect(1).toBe(1);
+  });
+`);
+const worker = (...args) => {
+  const result = invoke('--runInBand','--json', ...args);
+  assert.equal(result.num_passed_tests, 1);
+  return result.test_results[0].tests[0].name;
+};
+try {
+  const first = worker();
+  assert.equal(worker(), first);
+  assert.notEqual(worker('--ci'), first);
+  assert.equal(worker(), first);
+  process.env.RUNNER_SAMPLE = 'changed';
+  try {
+    assert.match(worker(), / changed$/);
+  } finally {
+    pnpm(['exec','rjest','--daemon-stop']);
+    delete process.env.RUNNER_SAMPLE;
+  }
+} finally {
+  pnpm(['exec','rjest','--daemon-stop']);
 }
+assert.match(pnpm(['exec','rjest','--daemon-status']), /not running/);
 fs.writeFileSync('sample.test.ts',"test('fails',()=>expect(1).toBe(2));");
 const failed = JSON.parse(pnpm(['exec','rjest','--ci','--json'], __dirname, 1));
 assert.equal(failed.num_failed_tests,1);
