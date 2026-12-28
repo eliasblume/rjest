@@ -15,7 +15,7 @@ function project(t) {
     fs.writeFileSync(file, source);
     return file;
   }
-  function suite(name = 'example.test.js', mapper = {}) {
+  function suite(name = 'example.test.js', mapper = {}, options = {}) {
     return createModules({
       config: { root_dir: root, module_name_mapper: mapper },
       entry: path.join(root, name),
@@ -23,6 +23,7 @@ function project(t) {
       transform: (file) => fs.readFileSync(file, 'utf8'),
       jest: {},
       globals: {},
+      ...options,
     });
   }
   return { write, suite };
@@ -96,4 +97,111 @@ test('a lossy UTF-8 conversion cannot hide a change from the transformer', (t) =
     transform: () => { throw new Error('invalid source'); },
   });
   assert.throws(() => next.require('./value'), /invalid source/);
+});
+
+test('preloaded code is lazy, respects mocks and is rechecked on require', (t) => {
+  const { write, suite } = project(t);
+  const contents = 'export const value = 1';
+  const file = write('value.ts', contents);
+  const unused = write('unused.ts', 'throw Error()');
+  const seen = [];
+  const misses = [];
+  const opts = {
+    preload: [
+      [file, contents, 'module.exports = { value: 1 }'],
+      [unused, 'throw Error()', 'throw Error()'],
+    ],
+    onDependency: (id) => seen.push(id),
+    transform(id) {
+      misses.push(id);
+      return fs.readFileSync(id, 'utf8');
+    },
+  };
+  const first = suite(undefined, {}, opts);
+  first.jest.mock('./value', () => 'mock');
+  assert.equal(first.require('./value'), 'mock');
+  assert.deepEqual(seen, []);
+  first.jest.requireActual('./value').value = 7;
+  assert.deepEqual(seen, [file]);
+  assert.equal(suite(undefined, {}, opts).require('./value').value, 1);
+  assert.deepEqual(misses, []);
+  const next = suite(undefined, {}, opts);
+  write('value.ts', 'module.exports = { value: 2 }');
+  assert.equal(next.require('./value').value, 2);
+  assert.deepEqual(misses, [file]);
+});
+
+function enableFileCache(t) {
+  const prev = process.env.RJEST_EXPERIMENTAL_FILE_CACHE;
+  process.env.RJEST_EXPERIMENTAL_FILE_CACHE = '1';
+  t.after(() => {
+    if (prev === undefined) delete process.env.RJEST_EXPERIMENTAL_FILE_CACHE;
+    else process.env.RJEST_EXPERIMENTAL_FILE_CACHE = prev;
+  });
+}
+
+test('stable metadata skips reads until a status change or reset', (t) => {
+  enableFileCache(t);
+  const { write } = project(t);
+  const file = write('value.ts', 'module.exports = { n: 1 }');
+  // Load a private copy with a controlled file clock, without waiting for a
+  // real timestamp to age or depending on the host filesystem's resolution.
+  const id = require.resolve('../src/modules.cjs');
+  const saved = require.cache[id];
+  const { statSync, readFileSync } = fs;
+  let ctimeNs = 1n;
+  let reads = 0;
+  let create;
+  try {
+    fs.statSync = (name, opts) => name === file && opts?.bigint
+      ? { dev: 1n, ino: 2n, size: 25n, ctimeNs, mtimeNs: 1n, isFile: () => true }
+      : statSync(name, opts);
+    fs.readFileSync = (name, ...args) => {
+      if (name === file) reads++;
+      return readFileSync(name, ...args);
+    };
+    delete require.cache[id];
+    create = require(id).createModules;
+  } finally {
+    require.cache[id] = saved;
+    fs.readFileSync = readFileSync;
+    fs.statSync = statSync;
+  }
+  const suite = () => create({
+    config: { root_dir: path.dirname(file) },
+    entry: path.join(path.dirname(file), 'example.test.js'),
+    code: '', jest: {}, globals: {},
+    transform: (name) => readFileSync(name, 'utf8'),
+  });
+  suite().require('./value').n = 9;
+  assert.equal(suite().require('./value').n, 1);
+  assert.equal(reads, 1);
+  write('value.ts', 'module.exports = { n: 2 }');
+  ctimeNs++;
+  const last = suite();
+  assert.equal(last.require('./value').n, 2);
+  assert.equal(reads, 2);
+  last.jest.resetModules();
+  assert.equal(last.require('./value').n, 2);
+  assert.equal(reads, 3);
+});
+
+test('the file cache notices edits, atomic replacement and removal', (t) => {
+  enableFileCache(t);
+  const { write, suite } = project(t);
+  const file = write('local.ts', 'module.exports = 1');
+  const date = new Date(1600000000000);
+  fs.utimesSync(file, date, date);
+  assert.equal(suite().require('./local'), 1);
+  write('local.ts', 'module.exports = 2');
+  fs.utimesSync(file, date, date);
+  assert.equal(suite().require('./local'), 2);
+  const replacement = write('replacement.ts', 'module.exports = 3');
+  fs.utimesSync(replacement, date, date);
+  fs.renameSync(replacement, file);
+  const last = suite();
+  assert.equal(last.require('./local'), 3);
+  fs.unlinkSync(file);
+  last.jest.resetModules();
+  assert.throws(() => last.require('./local'), { code: 'MODULE_NOT_FOUND' });
 });

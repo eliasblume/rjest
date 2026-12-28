@@ -20,24 +20,50 @@ Object.defineProperty(testError, Symbol.hasInstance, {
 });
 
 // Keep compiled functions, never module exports. Every test file gets its own
-// module graph. Compare full source so same-size edits with identical
-// timestamps are visible immediately, even on coarse filesystems.
+// module graph. Default to full source comparisons even on coarse filesystems.
 const compiled = new Map();
 const maxCompiledModules = 2048;
-function compile(file, entry, code, transform) {
-  const contents = file === entry ? code : readFileSync(file, 'utf8');
+const now = Date.now;
+function fileStamp(file) {
+  const stat = statSync(file, { bigint: true });
+  // Avoid trusting timestamps that might still share a filesystem clock tick
+  // with an edit. Use the real clock even inside a test using fake timers.
+  const cutoff = BigInt(now() - 2000) * 1000000n;
+  if (stat.isFile() && stat.ino && stat.ctimeNs > 0n &&
+      stat.ctimeNs < cutoff && stat.mtimeNs < cutoff) return stat;
+}
+function sameFile(a, b) {
+  return a && b && a.dev === b.dev && a.ino === b.ino && a.size === b.size &&
+    a.ctimeNs === b.ctimeNs && a.mtimeNs === b.mtimeNs;
+}
+function compile(file, entry, code, transform, trackFiles, prepared) {
   const cached = compiled.get(file);
+  const stamp = trackFiles && file !== entry ? fileStamp(file) : undefined;
+  if (sameFile(stamp, cached?.stamp)) {
+    compiled.delete(file);
+    compiled.set(file, cached);
+    return cached.fn;
+  }
+  const contents = file === entry ? code : readFileSync(file, 'utf8');
   compiled.delete(file);
   // Invalid UTF-8 can decode to the same replacement characters as valid
   // source. In that case let the native transformer validate the bytes.
   if (cached && cached.contents === contents && !contents.includes('\uFFFD')) {
+    cached.stamp = stamp;
     compiled.set(file, cached);
     return cached.fn;
   }
-  const source = file === entry ? code : transform(file);
+  const hint = prepared?.get(file);
+  prepared?.delete(file);
+  let source = code;
+  if (file !== entry) {
+    source = hint && hint.contents === contents && !contents.includes('\uFFFD')
+      ? hint.code
+      : transform(file);
+  }
   const fn = compileSource(source, file);
   if (compiled.size >= maxCompiledModules) compiled.delete(compiled.keys().next().value);
-  compiled.set(file, { contents, fn });
+  compiled.set(file, { contents, fn, stamp: stamp && !contents.includes('\uFFFD') ? stamp : undefined });
   return fn;
 }
 
@@ -150,7 +176,13 @@ function resolveImport(req, id, filename, directories) {
   return file;
 }
 
-function createModules({ config, coverage, entry, code, transform, globals, jest, setTimeout, mockExports }) {
+function createModules({
+  config, coverage, entry, code, transform, globals, jest, setTimeout, mockExports, preload, onDependency,
+}) {
+  const prepared = !coverage && preload
+    ? new Map(preload.map(([file, contents, code]) => [file, { contents, code }]))
+    : undefined;
+  let trackFiles = !coverage && process.env.RJEST_EXPERIMENTAL_FILE_CACHE === '1';
   const directories = new Map();
   const mapper = rules(config.module_name_mapper);
   const transforms = rules(config.transform);
@@ -263,7 +295,10 @@ function createModules({ config, coverage, entry, code, transform, globals, jest
         if (asset) fn = compileAsset(file, asset[1]);
         else if (coverage && file !== entry && coverage.includes(file))
           fn = coverage.compile(file, transform, compileSource);
-        else fn = compile(file, entry, code, transform);
+        else {
+          if (file !== entry) onDependency?.(file);
+          fn = compile(file, entry, code, transform, trackFiles, prepared);
+        }
         mod.require = child.require;
         fn.call(
           mod.exports,
@@ -316,6 +351,7 @@ function createModules({ config, coverage, entry, code, transform, globals, jest
         return api;
       },
       resetModules() {
+        trackFiles = false;
         directories.clear();
         packagePaths.clear();
         aliases.clear();

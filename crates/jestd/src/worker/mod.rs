@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 use crate::config::{MapperTarget, TransformEntry};
-use crate::transform::{TransformResult, Transformer};
+use crate::transform::{Preload, TransformResult, Transformer, PRELOAD_LIMIT};
 use indexmap::IndexMap;
 use rjest_protocol::{WorkerHealth, WorkerState};
 
@@ -50,6 +50,10 @@ struct RunRequest<'a> {
     path: String,
     code: &'a str,
     config: &'a WorkerConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    learn: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    preload: Preload,
 }
 
 #[derive(Serialize)]
@@ -242,6 +246,10 @@ impl Worker {
         self.current_test_path = Some(transform.original_path.clone());
         self.last_activity = Instant::now();
 
+        let entry = &transform.original_path;
+        let learn = self.tests_run == 0
+            && config.coverage_dir.is_none()
+            && std::env::var("RJEST_EXPERIMENTAL_PRELOAD").as_deref() == Ok("1");
         let request = RunRequest {
             req_type: "run",
             path: transform.original_path.to_string_lossy().to_string(),
@@ -250,19 +258,26 @@ impl Worker {
                 .as_deref()
                 .context("Missing compiled test code")?,
             config,
+            learn: learn.then_some(PRELOAD_LIMIT),
+            preload: if learn {
+                transformer.preload(entry, &config.root_dir)
+            } else {
+                Vec::new()
+            },
         };
 
         // Send request
         let stdin = self.process.stdin.as_mut().context("No stdin")?;
         let mut frame = Vec::new();
         write_frame(stdin, &mut frame, &request)?;
+        drop(request);
 
         // A synchronous CommonJS require can ask the same daemon to compile
         // a dependency. Keep the request on this worker's private pipes.
         let stdout = self.process.stdout.as_mut().context("No stdout")?;
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
-        let response = loop {
+        let mut response = loop {
             line.clear();
             anyhow::ensure!(reader.read_line(&mut line)? > 0, "Worker closed its pipe");
             let message: serde_json::Value = serde_json::from_str(&line)?;
@@ -299,6 +314,13 @@ impl Worker {
             );
         }
 
+        if learn && response["passed"] == true {
+            if let Ok(paths) =
+                serde_json::from_value::<Vec<PathBuf>>(response["dependencies"].take())
+            {
+                transformer.remember(entry, &paths);
+            }
+        }
         let result: TestFileResult = serde_json::from_value(response)?;
         Ok(result)
     }

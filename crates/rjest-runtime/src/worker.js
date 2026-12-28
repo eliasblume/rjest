@@ -86,7 +86,8 @@ function location(stack, file) {
   return null;
 }
 
-async function run({ path, code, config = {} }) {
+async function run({ path, code, config = {}, learn, preload }) {
+  const dependencies = learn ? new Set() : undefined;
   const start = performance.now();
   const env = process.env;
   const cwd = process.cwd();
@@ -137,6 +138,10 @@ async function run({ path, code, config = {} }) {
       coverage,
       entry: path,
       code,
+      preload,
+      onDependency: learn ? (file) => {
+        if (dependencies.size < learn) dependencies.add(file);
+      } : undefined,
       transform,
       globals,
       jest,
@@ -191,6 +196,7 @@ async function run({ path, code, config = {} }) {
   }
   return {
     type: 'result',
+    dependencies: dependencies && [...dependencies],
     rss_bytes: residentBytes(),
     path,
     tests,

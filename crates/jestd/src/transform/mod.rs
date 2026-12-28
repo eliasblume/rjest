@@ -9,6 +9,8 @@ use std::sync::Mutex;
 use tracing::{info, warn};
 
 mod imports;
+mod preload;
+pub(crate) use preload::{Preload, PRELOAD_LIMIT};
 mod swc;
 use imports::Import;
 pub(crate) use imports::Resolver as ImportResolver;

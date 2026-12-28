@@ -48,6 +48,8 @@
 | `--watchAll` | 1 | **Done** | Rerun the selected suite on changes |
 | `--ci` | 1 | **Done** | Set CI mode for config and native tests, reject interactive watch |
 | `--shard=i/n` | 1 | **Done** | Stable partition of filtered files within one project |
+| `--shardTimings <file>` | — | Experimental | Balance `--shard` by previous suite durations. Repeat for each file from the previous run. |
+| `--writeTimings <file>` | — | Experimental | Write suite durations to a new file after a successful run. |
 | `--testPathPatterns` | 1 | **Done** | Repeatable path inclusion regex |
 | `--bail[=<n>]`, `-b` | 1 | **Done** | Stop scheduling test files after `n` failed suites (default 1); falls back to `bail` from the config |
 | `--maxWorkers`, `-w` | 1 | **Done** | Number of worker processes |
@@ -64,6 +66,52 @@
 | `--reporters` | 4 | Planned | Custom reporters |
 | `--notify` | 6 | Fallback | Desktop notifications |
 | `--watchman` | — | Fallback | Watchman integration |
+
+## Timing-aware sharding
+
+Start with the usual shard commands and save one new file per job.
+
+```sh
+pnpm exec jest --ci --shard=1/2 --writeTimings a.json
+pnpm exec jest --ci --shard=2/2 --writeTimings b.json
+```
+
+In the next run, give **every job the same immutable input files**, checkout,
+working directory relative to the project, filters and shard count. Each job
+computes the entire partition independently. Mixing snapshots could skip or
+duplicate suites. If history is unavailable, omit `--shardTimings` in all jobs.
+
+```sh
+pnpm exec jest --ci --shard=1/2 --shardTimings a.json --shardTimings b.json --writeTimings next-a.json
+pnpm exec jest --ci --shard=2/2 --shardTimings a.json --shardTimings b.json --writeTimings next-b.json
+```
+
+Each snapshot maps relative paths to milliseconds, e.g. `{"tests/example.test.ts": 235}`.
+Keep snapshots private to the project. Missing files, invalid JSON, overlapping
+snapshots and attempts to overwrite an existing output are errors. These flags
+require native, non-watch runs. Use suites under the invocation directory.
+
+The runner assigns longer suites first to the shard with the least estimated
+work. New suites get the median known duration. With no matches the usual hash
+split applies. Startup, shared imports and changes in worker count can skew
+estimates. Measure the slowest shard before adopting a new split.
+
+## Experimental module loading
+
+Both experiments default to off. Set the environment variable before launching
+the daemon. Coverage runs skip these optimizations.
+
+- `RJEST_EXPERIMENTAL_FILE_CACHE=1` lets a warm worker reuse compiled functions
+  for unchanged local files after checking device, inode, size, change time and
+  modification time. Recent changes and `jest.resetModules()` force source reads.
+  Use this only on local filesystems with reliable file identities and change
+  timestamps. Keep the default byte checks on shared mounts or where metadata
+  can be preserved across edits. Each suite still gets fresh module exports.
+- `RJEST_EXPERIMENTAL_PRELOAD=1` remembers up to 512 local dependencies requested
+  by a fresh worker's first suite if it passes. When that suite starts another
+  fresh worker with the same disk cache, the daemon can send matching cached code
+  in one batch. The worker checks source again at import time and respects mocks.
+  Nothing runs speculatively. A fresh, empty CI cache has no previous history.
 
 ## Configuration Field Matrix
 
