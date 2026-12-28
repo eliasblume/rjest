@@ -24,6 +24,11 @@ To keep `pnpm test`, set the `test` script to `rjest`. Projects using Jest for c
 
 ## Common commands
 
+Use `pnpm exec rjest --ci --json --outputFile reports/tests.json` for CI reporters.
+The report includes Jest's totals, `testResults` and `assertionResults`, alongside
+the original rjest keys. A module load or teardown failure can fail a suite
+without failing a test. Check the process exit code and the suite's `message`.
+
 ```sh
 pnpm exec rjest --runTestsByPath src/example.test.ts -t "handles empty input"
 pnpm exec rjest --config jest.unit.config.js --watch

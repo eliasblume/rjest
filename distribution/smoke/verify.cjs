@@ -91,4 +91,16 @@ try {
 fs.writeFileSync('sample.test.ts',"test('fails',()=>expect(1).toBe(2));");
 const failed = JSON.parse(pnpm(['exec','rjest','--ci','--json'], __dirname, 1));
 assert.equal(failed.num_failed_tests,1);
+assert.equal(failed.numFailedTests,1);
+fs.writeFileSync('sample.test.ts',`
+  require('node:fs').writeSync(1, '[12:34:56] log without newline');
+  afterAll(() => { throw Error('cleanup failed'); });
+  test('works', () => {});
+`);
+pnpm(['exec','rjest','--ci','--json','--outputFile','reports/result.json'], __dirname, 1);
+const report = JSON.parse(fs.readFileSync('reports/result.json'));
+assert.equal(report.numFailedTestSuites,1);
+assert.equal(report.numFailedTests,0);
+assert.equal(report.numPassedTests,1);
+assert.match(report.testResults[0].message,/cleanup failed/);
 console.log('Packaged runner verified');

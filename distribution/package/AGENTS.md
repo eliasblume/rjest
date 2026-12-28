@@ -27,8 +27,10 @@
 - On a local filesystem with reliable change timestamps, `openSession({ fileCache: true })`
   can reuse compiled code after checking metadata. Leave it off on shared mounts.
 - Use `pnpm exec rjest --ci --json` for a noninteractive full run.
-  Parse stdout as JSON. Honor the exit code and `success` field. Inspect
-  `test_results` and `coverage_report` for failures. An invalid invocation
+  Add `--outputFile reports/tests.json` to write the report instead of printing it.
+  Honor the exit code and `success` field. Inspect `testResults[].message`
+  for suite failures even when `numFailedTests` is zero. Use `--machine`
+  for only the native fields, including `test_results[].suite_errors`. An invalid invocation
   can exit with a diagnostic on stderr and no JSON.
 - Preserve skips and report errors. Avoid snapshot updates or disabling
   coverage to make a run pass.
