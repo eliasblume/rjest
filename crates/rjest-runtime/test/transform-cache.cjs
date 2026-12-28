@@ -13,6 +13,8 @@ test('a warm worker uses the new code of an edited TypeScript module', (t) => {
   // Both versions start with the same lines; only line 5 differs.
   const source = (value) =>
     `// The answer to everything\n\nmodule.exports = {\n  name: 'answer',\n  value: ${value},\n};\n`;
+  // Split a multibyte response across reads, followed by another queued run.
+  const largeReply = source(1) + `module.exports.label = "${'✓'.repeat(50000)}";\n`;
   fs.writeFileSync(module, source(1));
 
   // The first test file edits the module, the second one requires it again in the same worker.
@@ -27,9 +29,10 @@ test('a warm worker uses the new code of an edited TypeScript module', (t) => {
         'first.test.js',
         `test('old', () => {
           expect(require('./answer').value).toBe(1);
+          expect(require('./answer').label).toBe('✓'.repeat(50000));
           require('fs').writeFileSync(${JSON.stringify(module)}, ${JSON.stringify(source(2))});
         });`
-      ) + JSON.stringify({code: source(1)}) + '\n' +
+      ) + JSON.stringify({code: largeReply}) + '\n' +
       run('second.test.js', `test('new', () => expect(require('./answer').value).toBe(2));`) +
       JSON.stringify({code: source(2)}) + '\n',
     encoding: 'utf8',
@@ -38,6 +41,9 @@ test('a warm worker uses the new code of an edited TypeScript module', (t) => {
   const replies = child.stdout.trim().split('\n').map((line) => JSON.parse(line));
   assert.deepEqual(replies.map((r) => r.type), ['transform', 'result', 'transform', 'result']);
   const results = replies.filter((r) => r.type === 'result');
+  for (const result of results) {
+    assert.ok(Number.isSafeInteger(result.rss_bytes) && result.rss_bytes > 0);
+  }
   assert.deepEqual(
     results.map((result) => result.tests.map((t) => [t.name, t.status, t.error?.message])),
     [[['old', 'passed', undefined]], [['new', 'passed', undefined]]]

@@ -29,7 +29,7 @@ upstream Jest — a **~95x** speedup. See [BENCHMARK.md][bench] for raw numbers.
 - **Zero config** — reads `jest.config.{js,ts,mjs,json}` or the `jest` key in `package.json`
 - **Native TypeScript / JSX** — compiled in Rust via SWC; no Babel or `ts-jest` required
 - **Persistent transform cache** — content-hashed (blake3) results stored on disk in `sled`; survive daemon restarts
-- **Pre-warmed worker pool** — up to 4 Node.js workers stay hot across runs (idle workers recycled after 60s, all workers recycled after 1000 tests)
+- **Pre-warmed worker pool** — up to 4 Node.js workers by default. The daemon trims extra idle workers after 60 seconds and reuses workers below 512 MiB for up to 1,000 test files.
 - **Structured output** — `--json` and `--machine` flags for CI pipelines and AI agents
 - **Drop-in fallback** — `--fallback-to-jest` (or `RJEST_FALLBACK=1`) forwards to upstream Jest for unsupported edge cases
 

@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const { performance } = require('node:perf_hooks');
+const residentBytes = process.memoryUsage.rss;
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { createModules } = require('./modules.cjs');
 const createSuite = require('./suite.cjs');
@@ -43,6 +44,7 @@ function send(value) {
 }
 // Direct clients may queue several frames. Keep the unconsumed bytes even
 // when a transform request is nested inside the current test file.
+const readBuffer = Buffer.allocUnsafe(65536);
 let buffered = Buffer.alloc(0);
 function receive() {
   const chunks = [];
@@ -55,7 +57,9 @@ function receive() {
       return JSON.parse(data.toString());
     }
     if (buffered.length) chunks.push(buffered);
-    const buf = Buffer.allocUnsafe(65536);
+    // Most replies fit in one read. A partial frame can still reference the
+    // shared buffer, so give continuation reads their own storage.
+    const buf = chunks.length ? Buffer.allocUnsafe(readBuffer.length) : readBuffer;
     const n = pipeIO(() => fs.readSync(0, buf, 0, buf.length, null));
     if (!n) {
       if (chunks.length) throw Error('Incomplete worker frame');
@@ -187,6 +191,7 @@ async function run({ path, code, config = {} }) {
   }
   return {
     type: 'result',
+    rss_bytes: residentBytes(),
     path,
     tests,
     snapshot_summary,

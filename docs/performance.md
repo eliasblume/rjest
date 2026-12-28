@@ -58,8 +58,8 @@ Cache keys are content hashes (blake3), so unchanged files never recompile.
 Workers are persistent Node processes that stay alive across test runs:
 - **Pre-warming**: Workers receive a warmup request on startup to pre-initialize V8, load core modules, and JIT-compile common code paths
 - **Dynamic scaling**: Limited to 4 workers maximum to balance parallelism vs. memory
-- **Idle timeout**: Workers unused for 60 seconds are killed to free memory
-- **Automatic recycling**: Workers are respawned after 1000 tests to prevent memory bloat
+- **Idle timeout**: The pool trims extra workers after 60 seconds of inactivity and keeps the first warm until the daemon stops.
+- **Automatic recycling**: Starting at 100 test files, the daemon replaces a worker before its next file if its last reported resident memory was at least 512 MiB or unavailable. All workers are replaced after 1,000 files.
 
 ### Low-latency IPC
 CLI-to-daemon communication uses nng (nanomsg-next-gen) sockets:

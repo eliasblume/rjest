@@ -15,8 +15,17 @@ use rjest_protocol::{WorkerHealth, WorkerState};
 
 mod scheduler;
 
-/// Maximum number of tests a worker can run before being recycled
-const MAX_TESTS_PER_WORKER: u64 = 100;
+// Keep the original lifetime for large workers and older runtimes without
+// memory telemetry. Bound even small workers to limit accumulated state.
+const MIN_FILES_PER_WORKER: u64 = 100;
+const MAX_FILES_PER_WORKER: u64 = 1_000;
+const WORKER_RSS_LIMIT: u64 = 512 * 1024 * 1024;
+
+fn recycle_after_file(files: u64, rss_bytes: Option<u64>) -> bool {
+    files >= MAX_FILES_PER_WORKER
+        || (files >= MIN_FILES_PER_WORKER
+            && rss_bytes.is_none_or(|bytes| bytes == 0 || bytes >= WORKER_RSS_LIMIT))
+}
 
 /// Default maximum number of workers in the pool
 const DEFAULT_MAX_WORKERS: usize = 4;
@@ -35,12 +44,30 @@ const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Request to run a test file
 #[derive(Debug, Serialize)]
-struct RunRequest {
+struct RunRequest<'a> {
     #[serde(rename = "type")]
-    req_type: String,
+    req_type: &'static str,
     path: String,
-    code: String,
-    config: WorkerConfig,
+    code: &'a str,
+    config: &'a WorkerConfig,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum TransformReply {
+    Code(Option<String>),
+    Error(String),
+}
+
+// Formatting JSON directly into ChildStdin makes a pipe write for every
+// escaped newline, quote, etc. Serialize a whole line before touching the pipe.
+fn write_frame(out: &mut impl Write, buffer: &mut Vec<u8>, value: &impl Serialize) -> Result<()> {
+    buffer.clear();
+    serde_json::to_writer(&mut *buffer, value)?;
+    buffer.push(b'\n');
+    out.write_all(buffer)?;
+    out.flush()?;
+    Ok(())
 }
 
 /// Worker configuration passed to each test run
@@ -103,8 +130,9 @@ pub struct TestError {
 /// A single worker process running in its own thread
 struct Worker {
     process: Child,
-    /// Number of tests this worker has executed
+    /// Number of test files this worker has executed
     tests_run: u64,
+    last_rss_bytes: Option<u64>,
     /// Worker ID for tracking
     id: u32,
     /// Path to respawn
@@ -130,6 +158,7 @@ impl Worker {
         Ok(Self {
             process,
             tests_run: 0,
+            last_rss_bytes: None,
             id,
             worker_script: worker_script.to_path_buf(),
             state: WorkerState::Spawning,
@@ -147,7 +176,7 @@ impl Worker {
     /// Check if this worker should be recycled
     fn needs_recycle(&self) -> bool {
         matches!(self.state, WorkerState::Idle | WorkerState::Running)
-            && self.tests_run >= MAX_TESTS_PER_WORKER
+            && recycle_after_file(self.tests_run, self.last_rss_bytes)
     }
 
     fn is_alive(&mut self) -> bool {
@@ -172,6 +201,7 @@ impl Worker {
             self.transition_to(WorkerState::Recycling);
             self.kill();
             self.tests_run = 0;
+            self.last_rss_bytes = None;
             self.current_test_path = None;
 
             let new_process = crate::node_command()
@@ -213,20 +243,19 @@ impl Worker {
         self.last_activity = Instant::now();
 
         let request = RunRequest {
-            req_type: "run".to_string(),
+            req_type: "run",
             path: transform.original_path.to_string_lossy().to_string(),
             code: transform
                 .code
-                .clone()
+                .as_deref()
                 .context("Missing compiled test code")?,
-            config: config.clone(),
+            config,
         };
 
         // Send request
         let stdin = self.process.stdin.as_mut().context("No stdin")?;
-        let request_json = serde_json::to_string(&request)?;
-        writeln!(stdin, "{}", request_json)?;
-        stdin.flush()?;
+        let mut frame = Vec::new();
+        write_frame(stdin, &mut frame, &request)?;
 
         // A synchronous CommonJS require can ask the same daemon to compile
         // a dependency. Keep the request on this worker's private pipes.
@@ -250,16 +279,14 @@ impl Worker {
                 None => transformer.transform(path).map(|result| result.code),
             };
             let reply = match compiled {
-                Ok(output) => serde_json::json!({"code": output}),
-                Err(error) => {
-                    serde_json::json!({"error": format!("{}: {error:#}", path.display())})
-                }
+                Ok(output) => TransformReply::Code(output),
+                Err(error) => TransformReply::Error(format!("{}: {error:#}", path.display())),
             };
-            writeln!(stdin, "{reply}")?;
-            stdin.flush()?;
+            write_frame(stdin, &mut frame, &reply)?;
         };
 
         self.tests_run += 1;
+        self.last_rss_bytes = response["rss_bytes"].as_u64();
         self.current_test_path = None;
         self.transition_to(WorkerState::Idle);
         self.last_activity = Instant::now();
@@ -337,9 +364,7 @@ impl Worker {
         };
 
         let stdin = self.process.stdin.as_mut().context("No stdin")?;
-        let request_json = serde_json::to_string(&request)?;
-        writeln!(stdin, "{}", request_json)?;
-        stdin.flush()?;
+        write_frame(stdin, &mut Vec::new(), &request)?;
 
         // Read pong response
         let stdout = self.process.stdout.as_mut().context("No stdout")?;
@@ -648,6 +673,63 @@ pub fn find_worker_script() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recycling_extends_only_healthy_workers_and_bounds_their_lifetime() {
+        assert!(!recycle_after_file(MIN_FILES_PER_WORKER - 1, None));
+        for bytes in [None, Some(0), Some(WORKER_RSS_LIMIT), Some(u64::MAX)] {
+            assert!(recycle_after_file(MIN_FILES_PER_WORKER, bytes));
+        }
+        let small = Some(WORKER_RSS_LIMIT - 1);
+        assert!(!recycle_after_file(MIN_FILES_PER_WORKER, small));
+        assert!(recycle_after_file(
+            MIN_FILES_PER_WORKER + 1,
+            Some(WORKER_RSS_LIMIT)
+        ));
+        assert!(!recycle_after_file(MAX_FILES_PER_WORKER - 1, small));
+        assert!(recycle_after_file(MAX_FILES_PER_WORKER, small));
+    }
+
+    #[test]
+    fn transform_replies_write_one_complete_frame_and_reuse_the_buffer() {
+        #[derive(Default)]
+        struct Pipe(Vec<Vec<u8>>);
+        impl Write for Pipe {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.push(data.to_vec());
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut pipe = Pipe::default();
+        let mut buffer = Vec::new();
+        let source = "let s = \"✓\\\\\";\r\n".repeat(8192);
+        let replies = [
+            TransformReply::Code(Some(source.clone())),
+            TransformReply::Error("bad input\nline 2".into()),
+            TransformReply::Code(None),
+        ];
+        for reply in &replies {
+            write_frame(&mut pipe, &mut buffer, reply).unwrap();
+        }
+        let expected = [
+            serde_json::json!({"code": source}),
+            serde_json::json!({"error": "bad input\nline 2"}),
+            serde_json::json!({"code": null}),
+        ];
+        assert_eq!(pipe.0.len(), expected.len());
+        for (frame, value) in pipe.0.iter().zip(expected) {
+            assert_eq!(frame.last(), Some(&b'\n'));
+            assert_eq!(frame.iter().filter(|&&b| b == b'\n').count(), 1);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(frame).unwrap(),
+                value
+            );
+        }
+    }
 
     #[test]
     fn bail_zero_never_stops() {
