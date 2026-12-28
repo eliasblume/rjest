@@ -20,15 +20,17 @@ Object.defineProperty(testError, Symbol.hasInstance, {
 });
 
 // Keep compiled functions, never module exports. Every test file gets its own
-// module graph. Compare the actual bytes so same-size edits with identical
+// module graph. Compare full source so same-size edits with identical
 // timestamps are visible immediately, even on coarse filesystems.
 const compiled = new Map();
 const maxCompiledModules = 2048;
 function compile(file, entry, code, transform) {
-  const contents = file === entry ? Buffer.from(code) : readFileSync(file);
+  const contents = file === entry ? code : readFileSync(file, 'utf8');
   const cached = compiled.get(file);
   compiled.delete(file);
-  if (cached && cached.contents.equals(contents)) {
+  // Invalid UTF-8 can decode to the same replacement characters as valid
+  // source. In that case let the native transformer validate the bytes.
+  if (cached && cached.contents === contents && !contents.includes('\uFFFD')) {
     compiled.set(file, cached);
     return cached.fn;
   }
@@ -47,6 +49,40 @@ function compileSource(source, file) {
   );
 }
 
+// A directory listing belongs to one suite. Keep directories distinct from
+// files so that a folder named "a" does not mask a sibling "a.ts".
+function listing(dir, directories) {
+  let names = directories.get(dir);
+  if (!names) {
+    names = new Map();
+    try {
+      for (const item of readdirSync(dir, { withFileTypes: true })) {
+        names.set(item.name, item);
+      }
+    } catch {
+      // Fall back to the native resolver, including its error handling.
+    }
+    directories.set(dir, names);
+  }
+  return names;
+}
+
+function hasNativeFile(names, name) {
+  const exact = names.get(name);
+  return (
+    (exact && !exact.isDirectory()) ||
+    names.has(name + '.js') ||
+    names.has(name + '.json') ||
+    names.has(name + '.node')
+  );
+}
+
+function typedExtension(names, name) {
+  for (const ext of ['.ts', '.tsx', '.jsx']) {
+    if (names.get(name + ext)?.isFile()) return ext;
+  }
+}
+
 function resolveFile(req, id, parent, directories) {
   if (isBuiltin(id)) {
     // Some built-ins exist only with the node: prefix.
@@ -58,29 +94,18 @@ function resolveFile(req, id, parent, directories) {
   if (id.startsWith('.') || path.isAbsolute(id)) {
     const base = path.resolve(path.dirname(parent), id);
     const dir = path.dirname(base);
-    if (!directories.has(dir)) {
-      try {
-        directories.set(
-          dir,
-          new Set(
-            readdirSync(dir, { withFileTypes: true })
-              .filter((item) => item.isFile())
-              .map((item) => item.name),
-          ),
-        );
-      } catch {
-        directories.set(dir, new Set());
-      }
-    }
-    const names = directories.get(dir);
+    const names = listing(dir, directories);
     const name = path.basename(base);
-    if (
-      !names.has(name) &&
-      !names.has(name + '.js') &&
-      !names.has(name + '.json') &&
-      !names.has(name + '.node')
-    ) {
-      for (const ext of ['.ts', '.tsx', '.jsx']) if (names.has(name + ext)) return base + ext;
+    if (!hasNativeFile(names, name)) {
+      const ext = typedExtension(names, name);
+      if (ext) return base + ext;
+      if (names.get(name)?.isDirectory()) {
+        const children = listing(base, directories);
+        if (!children.has('package.json') && !hasNativeFile(children, 'index')) {
+          const index = typedExtension(children, 'index');
+          if (index) return path.join(base, 'index' + index);
+        }
+      }
     }
   }
   try {
@@ -102,6 +127,27 @@ function rules(entries) {
     new RegExp(pattern),
     Array.isArray(value) ? value : [value],
   ]);
+}
+
+// Only skip an extra require.resolve for dependencies still loaded by Node.
+// Node owns the exports and resolves the actual require. Do not retain local
+// modules, mock objects, mapper results, or negative lookups across suites.
+const packagePaths = new Map();
+const packageSegment = path.sep + 'node_modules' + path.sep;
+const maxPackagePaths = 4096;
+
+function resolveImport(req, id, filename, directories) {
+  if (id.startsWith('.') || path.isAbsolute(id) || isBuiltin(id))
+    return resolveFile(req, id, filename, directories);
+  const key = path.dirname(filename) + '\0' + id;
+  const known = packagePaths.get(key);
+  if (known && req.cache[known]?.loaded) return known;
+  const file = req.resolve(id);
+  if (file.includes(packageSegment)) {
+    if (packagePaths.size >= maxPackagePaths) packagePaths.delete(packagePaths.keys().next().value);
+    packagePaths.set(key, file);
+  }
+  return file;
 }
 
 function createModules({ config, coverage, entry, code, transform, globals, jest, setTimeout, mockExports }) {
@@ -175,13 +221,14 @@ function createModules({ config, coverage, entry, code, transform, globals, jest
     const resolve = (id) => mapped(id) ?? resolveFile(req, id, filename, directories);
     function load(id, actual = false) {
       if (id === '@jest/globals') return { ...globals, jest: api };
-      const file = id === entry || factories.has(id) ? id : resolve(id);
+      const direct = id === entry || factories.has(id);
+      const alias = direct ? null : mapped(id);
+      const file = direct ? id : alias ?? resolveImport(req, id, filename, directories);
       if (!actual && factories.has(file)) {
         if (!mocks.has(file)) mocks.set(file, factories.get(file)());
         return mocks.get(file);
       }
-      if (isBuiltin(file) || file.split(path.sep).includes('node_modules'))
-        return req(mapped(id) ?? id);
+      if (isBuiltin(file) || file.includes(packageSegment)) return req(alias ?? id);
       const script = /\.[cm]?[jt]sx?$/.test(file);
       const asset = !script && transforms.find(([pattern]) => pattern.test(file));
       if (!script && !asset) return req(file);
@@ -270,6 +317,7 @@ function createModules({ config, coverage, entry, code, transform, globals, jest
       },
       resetModules() {
         directories.clear();
+        packagePaths.clear();
         aliases.clear();
         modules.clear();
         mocks.clear();
