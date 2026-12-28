@@ -1,6 +1,6 @@
 {
   "name": "@eliasblume/rjest",
-  "version": "0.1.3-native.6",
+  "version": "0.1.3-native.7",
   "description": "Prebuilt rjest with a native SWC worker for Node test suites",
   "license": "MIT",
   "repository": {
