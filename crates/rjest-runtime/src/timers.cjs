@@ -1,6 +1,9 @@
 'use strict';
 
 const realNow = Date.now;
+// Node lazily captures timers when AbortSignal is first accessed. A fake
+// timeout captured here would survive clock disposal in the next suite.
+void AbortSignal.timeout;
 
 function milliseconds(duration) {
   return typeof duration === 'number' ? duration : duration.total({ unit: 'millisecond' });
