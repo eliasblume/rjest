@@ -48,6 +48,10 @@ impl Transformer {
                 return None;
             }
             let (contents, result) = self.load(path).ok()?;
+            // These modules must revalidate their type declarations at require time.
+            if !result.metadata_inputs.is_empty() {
+                return None;
+            }
             Some((path.clone(), contents, result.code?))
         };
         let mut output = Vec::new();

@@ -1,4 +1,5 @@
 use super::imports::{Import, Imports};
+use super::metadata;
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -98,6 +99,15 @@ pub(super) fn compile_with_options(
     source: String,
     lazy_imports: bool,
 ) -> Result<(String, Vec<Import>)> {
+    compile_tracked(path, source, lazy_imports, &mut Vec::new())
+}
+
+pub(super) fn compile_tracked(
+    path: &Path,
+    source: String,
+    lazy_imports: bool,
+    inputs: &mut metadata::Inputs,
+) -> Result<(String, Vec<Import>)> {
     let Some(syntax) = syntax_for(path) else {
         return Ok((source, vec![]));
     };
@@ -110,6 +120,7 @@ pub(super) fn compile_with_options(
     // Marks and helper usage belong to one file. Both Rayon jobs and synchronous
     // worker requests can enter here on threads without any SWC scopes.
     GLOBALS.set(&Globals::default(), || {
+        let check_metadata = syntax.typescript() && source.contains('@');
         let (mut program, imports) = parse(path, source, syntax, &cm, Some(&comments))?;
         if lazy_imports {
             if let Some(paths) = star_exports(&program) {
@@ -119,7 +130,14 @@ pub(super) fn compile_with_options(
         }
         HANDLER.set(&handler, || {
             HELPERS.set(&Helpers::new(false), || {
-                lower(&mut program, syntax, cm.clone(), &comments, lazy_imports);
+                lower(
+                    &mut program,
+                    syntax,
+                    cm.clone(),
+                    &comments,
+                    lazy_imports,
+                    check_metadata.then_some((path, inputs)),
+                );
             });
         });
         ensure!(
@@ -147,6 +165,7 @@ fn lower(
     cm: Lrc<SourceMap>,
     comments: &SingleThreadedComments,
     lazy_imports: bool,
+    metadata_source: Option<(&Path, &mut metadata::Inputs)>,
 ) {
     // SWC's CommonJS pass skips scripts, even those with dynamic import().
     // Preserve script semantics while lowering those calls to worker require().
@@ -165,6 +184,9 @@ fn lower(
     let unresolved = Mark::new();
     let top_level = Mark::new();
     resolver(unresolved, top_level, syntax.typescript()).process(program);
+    if let Some((path, inputs)) = metadata_source {
+        metadata::erase_interfaces(program, path, inputs);
+    }
 
     // Metadata needs the original annotations (including constructor types).
     decorators(DecoratorConfig {

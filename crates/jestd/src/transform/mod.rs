@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use tracing::{info, warn};
 
 mod imports;
+mod metadata;
 mod preload;
 pub(crate) use preload::{Preload, PRELOAD_LIMIT};
 mod swc;
@@ -22,7 +23,7 @@ pub(crate) fn compile_instrumented(path: &Path, source: String) -> Result<Option
 
 // Bump when compiled output or cached import data changes. Unversioned
 // entries predate native JSX, decorators and CommonJS helper injection.
-const TRANSFORM_VERSION: u32 = 2;
+const TRANSFORM_VERSION: u32 = 3;
 
 /// Size of the in-memory LRU cache for transforms
 const LRU_CACHE_SIZE: usize = 1000;
@@ -41,6 +42,8 @@ pub struct TransformResult {
     #[serde(default)]
     version: u32,
     imports: Option<Vec<Import>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) metadata_inputs: metadata::Inputs,
 }
 
 /// Transform cache backed by sled with LRU in-memory layer
@@ -186,6 +189,7 @@ impl Transformer {
         let result = self
             .cache
             .get(path, &source_hash)
+            .filter(|result| metadata::unchanged(&result.metadata_inputs))
             .unwrap_or_else(|| TransformResult {
                 version: TRANSFORM_VERSION,
                 original_path: path.to_path_buf(),
@@ -193,6 +197,7 @@ impl Transformer {
                 code: None,
                 source_map: None,
                 imports: None,
+                metadata_inputs: Vec::new(),
             });
         Ok((source, result))
     }
@@ -203,7 +208,12 @@ impl Transformer {
         if result.code.is_none() {
             // A cached import graph alone cannot satisfy an execution request.
             crate::metrics::record_cache_miss();
-            let (code, imports) = swc::compile_with_options(path, source, self.lazy_imports())?;
+            let (code, imports) = swc::compile_tracked(
+                path,
+                source,
+                self.lazy_imports(),
+                &mut result.metadata_inputs,
+            )?;
             result.code = Some(code);
             result.imports.get_or_insert(imports);
             self.cache.set(path, &result);
@@ -358,6 +368,60 @@ const Component = (props: Props) => {
         assert!(!code.contains(": Props"));
         assert!(code.contains("react/jsx-runtime"));
         assert!(!code.contains("<div>"));
+    }
+
+    #[test]
+    fn metadata_elides_only_proven_type_imports_and_tracks_reexports() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let transformer = Transformer::new(&root.join("cache")).unwrap();
+        let path = root.join("service.ts");
+        fs::write(
+            &path,
+            r#"
+            import { Options as Settings } from ".";
+            @Service() export class ServiceImpl {
+              constructor(@Token(KEY) private options: Settings) {}
+            }
+        "#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("index.ts"),
+            "export * from './service'; export * from './api';",
+        )
+        .unwrap();
+        fs::write(
+            root.join("api.ts"),
+            "export { Config as Options } from './types';",
+        )
+        .unwrap();
+        let types = root.join("types.ts");
+        let compile = || transformer.transform(&path).unwrap().code.unwrap();
+        fs::write(&types, "export interface Config { key: string }").unwrap();
+        let code = compile();
+        assert!(
+            code.contains("design:paramtypes") && code.contains("Object"),
+            "{code}"
+        );
+        assert!(!code.contains("require("), "{code}");
+        fs::write(&types, "export class Config {}").unwrap();
+        assert!(compile().contains("require("));
+        fs::write(&types, "export type Config = { value: number }").unwrap();
+        assert_eq!(compile(), code);
+        fs::write(
+            &path,
+            r#"
+            import { Options, KEY } from ".";
+            @Service() class ServiceImpl { constructor(@Token(KEY) value: Options) {} }
+        "#,
+        )
+        .unwrap();
+        let mixed = compile();
+        assert!(
+            mixed.contains("require(") && mixed.contains(".KEY") && !mixed.contains(".Options"),
+            "{mixed}"
+        );
     }
 
     #[test]

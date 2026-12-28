@@ -104,11 +104,12 @@ function receive() {
     buffered = buf.subarray(0, n);
   }
 }
-function transform(path, source, eager) {
+function transform(path, source, eager, cache) {
   send({ type: 'transform', path, source, eager });
   const response = receive();
   if (typeof response?.code !== 'string')
     throw new Error(response?.error ?? 'Missing compiled module ' + path);
+  if (cache && response.revalidate) cache.dependent = true;
   return response.code;
 }
 

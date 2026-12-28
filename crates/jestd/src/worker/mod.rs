@@ -61,10 +61,16 @@ struct RunRequest<'a> {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(untagged)]
 enum TransformReply {
-    Code(Option<String>),
-    Error(String),
+    Code {
+        code: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        revalidate: bool,
+    },
+    Error {
+        error: String,
+    },
 }
 
 // Formatting JSON directly into ChildStdin makes a pipe write for every
@@ -321,18 +327,27 @@ impl Worker {
                     .as_str()
                     .context("Missing dependency path")?,
             );
-            let compiled = match message["source"].as_str() {
-                Some(source) => crate::transform::compile_instrumented(path, source.to_string()),
-                None if message["eager"] == true => transformer
-                    .eager()
-                    .transform(path)
-                    .map(|result| result.code),
-                None => transformer.transform(path).map(|result| result.code),
-            };
-            let reply = match compiled {
-                Ok(output) => TransformReply::Code(output),
-                Err(error) => TransformReply::Error(format!("{}: {error:#}", path.display())),
-            };
+            let reply = match message["source"].as_str() {
+                Some(source) => crate::transform::compile_instrumented(path, source.to_string())
+                    .map(|code| TransformReply::Code {
+                        code,
+                        revalidate: false,
+                    }),
+                None => {
+                    let compiler = if message["eager"] == true {
+                        transformer.eager()
+                    } else {
+                        transformer
+                    };
+                    compiler.transform(path).map(|result| TransformReply::Code {
+                        code: result.code,
+                        revalidate: !result.metadata_inputs.is_empty(),
+                    })
+                }
+            }
+            .unwrap_or_else(|error| TransformReply::Error {
+                error: format!("{}: {error:#}", path.display()),
+            });
             write_frame(stdin, &mut frame, &reply)?;
         };
 
@@ -786,9 +801,21 @@ mod tests {
         let mut buffer = Vec::new();
         let source = "let s = \"✓\\\\\";\r\n".repeat(8192);
         let replies = [
-            TransformReply::Code(Some(source.clone())),
-            TransformReply::Error("bad input\nline 2".into()),
-            TransformReply::Code(None),
+            TransformReply::Code {
+                code: Some(source.clone()),
+                revalidate: false,
+            },
+            TransformReply::Error {
+                error: "bad input\nline 2".into(),
+            },
+            TransformReply::Code {
+                code: None,
+                revalidate: false,
+            },
+            TransformReply::Code {
+                code: Some("dependent".into()),
+                revalidate: true,
+            },
         ];
         for reply in &replies {
             write_frame(&mut pipe, &mut buffer, reply).unwrap();
@@ -797,6 +824,7 @@ mod tests {
             serde_json::json!({"code": source}),
             serde_json::json!({"error": "bad input\nline 2"}),
             serde_json::json!({"code": null}),
+            serde_json::json!({"code": "dependent", "revalidate": true}),
         ];
         assert_eq!(pipe.0.len(), expected.len());
         for (frame, value) in pipe.0.iter().zip(expected) {

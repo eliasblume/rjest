@@ -97,6 +97,35 @@ test('parallel cases register consistently, run once and merge in order', {timeo
   assert.equal(assertion.title, 'expected failure');
   assert.match(assertion.failureMessages[0], /assertion failed/);
   assert.equal(JSON.parse(cli('--machine').stdout).testResults, undefined);
+
+  // Reuse a single worker while only a re-exported type changes. An interface
+  // must not pull in the barrel. A class must retain its constructor identity.
+  const put = (file, source) => fs.writeFileSync(path.join(cwd, file), source);
+  put('index.ts', "export * from './types'; globalThis.barrelLoaded = true;");
+  put('types.ts', 'export interface Options { label: string }');
+  put('service.ts', [
+    "import { Options } from '.';",
+    "const inject = () => () => {};",
+    "export class Service { constructor(@inject() private options: Options) {} }",
+  ].join('\n'));
+  write([
+    "test('parameter type', () => {",
+    "  const original = Reflect.metadata;",
+    "  let metadata;",
+    "  Reflect.metadata = (key, value) => () => { if (key === 'design:paramtypes') metadata = value; };",
+    "  try {",
+    "    require('./service');",
+    "    const actual = require('./types').Options;",
+    "    expect(metadata[0]).toBe(actual || Object);",
+    "    expect(Boolean(globalThis.barrelLoaded)).toBe(Boolean(actual));",
+    "  } finally { Reflect.metadata = original; delete globalThis.barrelLoaded; }",
+    "});",
+  ].join('\n'));
+  for (const declaration of ['interface Options {}', 'class Options {}', 'interface Options {}']) {
+    put('types.ts', 'export ' + declaration);
+    const result = cli('--runInBand', '--json', 'cases.test.js');
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+  }
 });
 
 test('concurrent cold clients start one daemon and run each request once', { timeout: 30000 }, async (t) => {

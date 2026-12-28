@@ -48,7 +48,7 @@ function compile(file, entry, code, transform, trackFiles, prepared, lazy, force
   const key = lazy ? '\0' + file : file;
   const cached = compiled.get(key);
   const stamp = trackFiles && file !== entry ? fileStamp(file) : undefined;
-  if (sameFile(stamp, cached?.stamp)) {
+  if (!cached?.dependent && sameFile(stamp, cached?.stamp)) {
     compiled.delete(key);
     compiled.set(key, cached);
     return cached.fn;
@@ -57,22 +57,27 @@ function compile(file, entry, code, transform, trackFiles, prepared, lazy, force
   compiled.delete(key);
   // Invalid UTF-8 can decode to the same replacement characters as valid
   // source. In that case let the native transformer validate the bytes.
-  if (cached && cached.contents === contents && !contents.includes('\uFFFD')) {
+  if (cached && !cached.dependent && cached.contents === contents && !contents.includes('\uFFFD')) {
     cached.stamp = stamp;
     compiled.set(key, cached);
     return cached.fn;
   }
   const hint = !forceEager && prepared?.get(file);
   prepared?.delete(file);
+  const record = { contents, stamp: stamp && !contents.includes('\uFFFD') ? stamp : undefined };
   let source = code;
   if (file !== entry) {
     source = hint && hint.contents === contents && !contents.includes('\uFFFD')
       ? hint.code
-      : forceEager ? transform(file, undefined, true) : transform(file);
+      : transform(file, undefined, forceEager || undefined, record);
   }
-  const fn = compileSource(source, file);
+  // Metadata may depend on declarations in other files. Recheck them in
+  // Rust before reusing a compiled function in a persistent worker.
+  if (record.dependent) record.output = source;
+  const fn = cached?.dependent && cached.output === source ? cached.fn : compileSource(source, file);
+  record.fn = fn;
   if (compiled.size >= maxCompiledModules) compiled.delete(compiled.keys().next().value);
-  compiled.set(key, { contents, fn, stamp: stamp && !contents.includes('\uFFFD') ? stamp : undefined });
+  compiled.set(key, record);
   return fn;
 }
 
