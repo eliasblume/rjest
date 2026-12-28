@@ -50,6 +50,7 @@ struct RunRequest<'a> {
     path: String,
     code: &'a str,
     config: &'a WorkerConfig,
+    lazy_imports: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     learn: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -259,6 +260,7 @@ impl Worker {
                 .context("Missing compiled test code")?,
             config,
             learn: learn.then_some(PRELOAD_LIMIT),
+            lazy_imports: transformer.lazy_imports(),
             preload: if learn {
                 transformer.preload(entry, &config.root_dir)
             } else {

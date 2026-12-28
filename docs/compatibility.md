@@ -55,6 +55,8 @@
 | `--maxWorkers`, `-w` | 1 | **Done** | Number of worker processes |
 | `--json` | 1 | **Done** | Output results as JSON |
 | `--machine` | 1 | Planned | Structured output for AI agents |
+| `--session` | — | Native | Read exact test paths from stdin and stream one JSON reply per line |
+| `--lazyImports` | — | Experimental | Defer local bound imports until first use during development |
 | `--config`, `-c` | 1 | **Done** | Path to config file |
 | `--fallback-to-jest` | 1 | Planned | Force upstream Jest |
 | `--testNamePattern`, `-t` | 2 | **Done** | Filter by test name regex |
@@ -66,6 +68,27 @@
 | `--reporters` | 4 | Planned | Custom reporters |
 | `--notify` | 6 | Fallback | Desktop notifications |
 | `--watchman` | — | Fallback | Watchman integration |
+
+## Repeated local runs
+
+Start `pnpm exec jest --session --runInBand` once in a terminal or a subprocess
+with piped stdin. Send one exact path per line, or send a JSON object for
+multiple files or a test name filter. For example, these are two separate runs.
+
+```text
+src/math.test.ts
+{"paths":["src/math.test.ts","src/format.test.ts"],"testNamePattern":"rounds"}
+```
+
+Each line returns one compact JSON response on stdout. Inspect `success` and
+`test_results` on every run. A request error returns `success: false` and
+`error` without closing the session. Empty selections are invalid. The next
+request uses the original CLI options, including any default `-t` filter.
+Closing stdin ends the session. Exit status is 1 if any request failed.
+
+The CLI checks for the daemon on every request, so it can wake an idle daemon
+without replaying an interrupted run. Tests execute again with fresh local
+module exports. Start a new session to change the environment or project.
 
 ## Timing-aware sharding
 
@@ -98,8 +121,19 @@ estimates. Measure the slowest shard before adopting a new split.
 
 ## Experimental module loading
 
-Both experiments default to off. Set the environment variable before launching
-the daemon. Coverage runs skip these optimizations.
+The experiments default to off. Set environment variables before launching
+the daemon. Coverage runs skip the file cache and preloading.
+
+`--lazyImports` changes the evaluation order of local modules. SWC defers
+relative imports with bindings until first use. A bare side-effect import
+like `import './setup'` stays eager, including when there is also a bound import
+from the same specifier. CommonJS `require` calls and package imports keep their
+usual behavior. An unused binding can hide an import error or a side effect,
+and mocks, cycles and decorators may observe different initialization order.
+Use it for exploratory runs and recheck with ordinary imports before accepting
+a result. CI, coverage and snapshot updates require ordinary imports.
+Switching modes keeps the transform caches separate and resets compiled
+functions in the worker.
 
 - `RJEST_EXPERIMENTAL_FILE_CACHE=1` lets a warm worker reuse compiled functions
   for unchanged local files after checking device, inode, size, change time and

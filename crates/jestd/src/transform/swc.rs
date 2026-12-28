@@ -21,6 +21,7 @@ use swc_ecma_transforms_base::rename::rename;
 use swc_ecma_transforms_base::resolver;
 use swc_ecma_transforms_module::common_js::{self, FeatureFlag};
 use swc_ecma_transforms_module::path::Resolver;
+use swc_ecma_transforms_module::util::Lazy;
 use swc_ecma_transforms_proposal::decorators::{decorators, Config as DecoratorConfig};
 use swc_ecma_transforms_react::{react, Options, Runtime};
 use swc_ecma_transforms_typescript::strip;
@@ -89,6 +90,14 @@ pub(super) fn imports(path: &Path, source: String) -> Result<Vec<Import>> {
 }
 
 pub(super) fn compile(path: &Path, source: String) -> Result<(String, Vec<Import>)> {
+    compile_with_options(path, source, false)
+}
+
+pub(super) fn compile_with_options(
+    path: &Path,
+    source: String,
+    lazy_imports: bool,
+) -> Result<(String, Vec<Import>)> {
     let Some(syntax) = syntax_for(path) else {
         return Ok((source, vec![]));
     };
@@ -104,7 +113,7 @@ pub(super) fn compile(path: &Path, source: String) -> Result<(String, Vec<Import
         let (mut program, imports) = parse(path, source, syntax, &cm, Some(&comments))?;
         HANDLER.set(&handler, || {
             HELPERS.set(&Helpers::new(false), || {
-                lower(&mut program, syntax, cm.clone(), &comments);
+                lower(&mut program, syntax, cm.clone(), &comments, lazy_imports);
             });
         });
         ensure!(
@@ -131,6 +140,7 @@ fn lower(
     syntax: Syntax,
     cm: Lrc<SourceMap>,
     comments: &SingleThreadedComments,
+    lazy_imports: bool,
 ) {
     // SWC's CommonJS pass skips scripts, even those with dynamic import().
     // Preserve script semantics while lowering those calls to worker require().
@@ -176,10 +186,16 @@ fn lower(
     }
 
     use_worker_jest(program, unresolved);
+    let lazy = if lazy_imports {
+        relative_imports(program)
+    } else {
+        Lazy::default()
+    };
     common_js::common_js(
         Resolver::Default,
         unresolved,
         common_js::Config {
+            lazy,
             strict_mode: is_module,
             allow_top_level_this: !is_module,
             ..Default::default()
@@ -194,6 +210,31 @@ fn lower(
     program.visit_mut_with(&mut ConfigurableExports);
     hygiene().process(program);
     fixer(Some(comments)).process(program);
+}
+
+// Only defer local imports with bindings. A bare side-effect import of the
+// same specifier takes precedence, regardless of declaration order.
+fn relative_imports(program: &Program) -> Lazy {
+    let Program::Module(module) = program else {
+        return Lazy::default();
+    };
+    let mut imports = HashMap::new();
+    for item in &module.body {
+        if let ModuleItem::ModuleDecl(ModuleDecl::Import(decl)) = item {
+            let Some(name) = decl.src.value.as_atom() else {
+                continue;
+            };
+            if name.starts_with("./") || name.starts_with("../") {
+                *imports.entry(name.clone()).or_insert(true) &= !decl.specifiers.is_empty();
+            }
+        }
+    }
+    Lazy::List(
+        imports
+            .into_iter()
+            .filter_map(|(name, defer)| defer.then_some(name))
+            .collect(),
+    )
 }
 
 // With legacy TS fields, an uninitialized public declaration must not shadow

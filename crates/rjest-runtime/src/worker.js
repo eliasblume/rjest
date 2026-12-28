@@ -86,7 +86,7 @@ function location(stack, file) {
   return null;
 }
 
-async function run({ path, code, config = {}, learn, preload }) {
+async function run({ path, code, config = {}, learn, preload, lazy_imports }) {
   const dependencies = learn ? new Set() : undefined;
   const start = performance.now();
   const env = process.env;
@@ -139,6 +139,7 @@ async function run({ path, code, config = {}, learn, preload }) {
       entry: path,
       code,
       preload,
+      lazyImports: lazy_imports,
       onDependency: learn ? (file) => {
         if (dependencies.size < learn) dependencies.add(file);
       } : undefined,

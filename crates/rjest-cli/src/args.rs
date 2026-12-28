@@ -55,6 +55,20 @@ pub struct Args {
     #[arg(long)]
     pub machine: bool,
 
+    /// Run exact test paths from stdin, one request and one JSON response per line
+    #[arg(long, conflicts_with_all = [
+        "patterns", "watch", "watch_all", "only_changed", "find_related_tests",
+        "shard", "write_timings", "update_snapshots", "fallback_to_jest",
+        "daemon_stop", "daemon_restart", "daemon_status", "daemon_health"
+    ])]
+    pub session: bool,
+
+    /// Experimentally defer bound relative imports until first use in local tests
+    #[arg(long = "lazyImports", conflicts_with_all = [
+        "ci", "coverage", "update_snapshots", "fallback_to_jest"
+    ])]
+    pub lazy_imports: bool,
+
     /// Display individual test results
     #[arg(long)]
     pub verbose: bool,
@@ -173,6 +187,7 @@ impl Args {
         RunFlags {
             run_in_band: self.run_in_band,
             run_tests_by_path: self.run_tests_by_path,
+            lazy_imports: self.lazy_imports,
             test_path_ignore_patterns: self.test_path_ignore_patterns.clone(),
             watch: self.watch || self.watch_all,
             watch_all: self.watch_all,
@@ -212,6 +227,24 @@ fn parse_shard(value: &str) -> Result<(usize, usize), String> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn lazy_imports_are_opt_in_and_only_for_local_checks() {
+        assert!(!parse(&[]).to_run_flags().lazy_imports);
+        assert!(
+            parse(&["--session", "--lazyImports"])
+                .to_run_flags()
+                .lazy_imports
+        );
+        for other in [
+            "--ci",
+            "--coverage",
+            "--updateSnapshot",
+            "--fallback-to-jest",
+        ] {
+            assert!(Args::try_parse_from(["jest", "--lazyImports", other]).is_err());
+        }
+    }
 
     #[test]
     fn timing_inputs_require_a_shard_and_cannot_be_ignored_in_watch_mode() {

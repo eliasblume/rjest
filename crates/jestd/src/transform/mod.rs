@@ -151,13 +151,24 @@ impl TransformCache {
 /// Transform pipeline for compiling TypeScript/JSX
 pub struct Transformer {
     cache: TransformCache,
+    lazy_imports: bool,
 }
 
 impl Transformer {
     pub fn new(cache_dir: &Path) -> Result<Self> {
+        Self::with_import_mode(cache_dir, false)
+    }
+
+    pub(crate) fn with_import_mode(cache_dir: &Path, lazy_imports: bool) -> Result<Self> {
+        let lazy_cache = cache_dir.join("lazy-imports-v1");
         Ok(Self {
-            cache: TransformCache::open(cache_dir)?,
+            cache: TransformCache::open(if lazy_imports { &lazy_cache } else { cache_dir })?,
+            lazy_imports,
         })
+    }
+
+    pub(crate) fn lazy_imports(&self) -> bool {
+        self.lazy_imports
     }
 
     fn load(&self, path: &Path) -> Result<(String, TransformResult)> {
@@ -184,7 +195,7 @@ impl Transformer {
         if result.code.is_none() {
             // A cached import graph alone cannot satisfy an execution request.
             crate::metrics::record_cache_miss();
-            let (code, imports) = swc::compile(path, source)?;
+            let (code, imports) = swc::compile_with_options(path, source, self.lazy_imports)?;
             result.code = Some(code);
             // Keep any previously resolved targets from related-test queries.
             result.imports.get_or_insert(imports);
@@ -247,6 +258,38 @@ mod tests {
         .unwrap_or_else(|err| panic!("{err:?}\n{code}"));
         assert!(errors.is_empty(), "{errors:?}\n{code}");
         code
+    }
+
+    #[test]
+    fn lazy_imports_use_a_separate_transform_cache_and_preserve_explicit_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("entry.ts");
+        let eager = Transformer::new(temp.path()).unwrap();
+        let lazy = Transformer::with_import_mode(temp.path(), true).unwrap();
+        fs::write(
+            &file,
+            "import { read } from './dep'; export const run = () => read();",
+        )
+        .unwrap();
+        let standard = eager.transform(&file).unwrap().code.unwrap();
+        let deferred = lazy.transform(&file).unwrap().code.unwrap();
+        assert_ne!(standard, deferred);
+        assert_eq!(eager.transform(&file).unwrap().code.unwrap(), standard);
+        for source in [
+            "import './dep';",
+            "import './dep'; import { read } from './dep'; export const run = () => read();",
+            "import { read } from './dep'; import './dep'; export const run = () => read();",
+            "import { read } from 'package'; export const run = () => read();",
+            "export * from './dep';",
+            "const dep = require('./dep');",
+        ] {
+            fs::write(&file, source).unwrap();
+            assert_eq!(
+                eager.transform(&file).unwrap().code,
+                lazy.transform(&file).unwrap().code,
+                "{source}"
+            );
+        }
     }
 
     #[test]

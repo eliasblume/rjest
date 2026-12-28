@@ -99,6 +99,18 @@ test('a lossy UTF-8 conversion cannot hide a change from the transformer', (t) =
   assert.throws(() => next.require('./value'), /invalid source/);
 });
 
+test('switching import modes discards incompatible compiled functions', (t) => {
+  const { write, suite } = project(t);
+  write('shared.ts', 'export const value = 1');
+  for (const lazyImports of [false, true, false]) {
+    const current = suite(undefined, {}, {
+      lazyImports,
+      transform: () => 'module.exports = ' + lazyImports,
+    });
+    assert.equal(current.require('./shared'), lazyImports);
+  }
+});
+
 test('preloaded code is lazy, respects mocks and is rechecked on require', (t) => {
   const { write, suite } = project(t);
   const contents = 'export const value = 1';

@@ -4,12 +4,24 @@ mod args;
 mod client;
 mod daemon;
 mod output;
+mod session;
 
 use args::Args;
 use clap::Parser;
 
 fn main() -> Result<()> {
     let args = Args::parse();
+
+    if args.session {
+        anyhow::ensure!(
+            !fallback_requested(std::env::var("RJEST_FALLBACK").ok().as_deref()),
+            "Sessions require the native runner"
+        );
+        if !session::run(&args)? {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
 
     // Handle daemon management commands
     if args.daemon_status {
@@ -30,8 +42,8 @@ fn main() -> Result<()> {
     if args.fallback_to_jest || fallback_requested(std::env::var("RJEST_FALLBACK").ok().as_deref())
     {
         anyhow::ensure!(
-            args.shard_timings.is_empty() && args.write_timings.is_none(),
-            "Suite timings require the native runner"
+            args.shard_timings.is_empty() && args.write_timings.is_none() && !args.lazy_imports,
+            "Suite timings and lazy imports require the native runner"
         );
         return fallback::run_upstream_jest(&args);
     }
@@ -327,7 +339,7 @@ mod tests {
         std::fs::remove_dir(temp).unwrap();
     }
 
-    fn empty_response(success: bool) -> RunResponse {
+    pub(crate) fn empty_response(success: bool) -> RunResponse {
         RunResponse {
             success,
             num_passed_suites: 0,

@@ -22,6 +22,7 @@ Object.defineProperty(testError, Symbol.hasInstance, {
 // Keep compiled functions, never module exports. Every test file gets its own
 // module graph. Default to full source comparisons even on coarse filesystems.
 const compiled = new Map();
+let compiledLazy = false;
 const maxCompiledModules = 2048;
 const now = Date.now;
 function fileStamp(file) {
@@ -178,7 +179,14 @@ function resolveImport(req, id, filename, directories) {
 
 function createModules({
   config, coverage, entry, code, transform, globals, jest, setTimeout, mockExports, preload, onDependency,
+  lazyImports = false,
 }) {
+  // The same daemon can alternate between ordinary and experimental runs.
+  // Identical TypeScript inputs can produce different compiled functions.
+  if (compiledLazy !== lazyImports) {
+    compiled.clear();
+    compiledLazy = lazyImports;
+  }
   const prepared = !coverage && preload
     ? new Map(preload.map(([file, contents, code]) => [file, { contents, code }]))
     : undefined;

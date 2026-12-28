@@ -131,6 +131,9 @@ pub struct RunFlags {
     pub run_in_band: bool,
     #[serde(default)]
     pub run_tests_by_path: bool,
+    /// Local development only. Changes the timing of relative imports.
+    #[serde(default)]
+    pub lazy_imports: bool,
     #[serde(default)]
     pub test_path_ignore_patterns: Vec<String>,
     /// Watch mode - re-run on file changes

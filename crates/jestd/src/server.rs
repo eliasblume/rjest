@@ -103,6 +103,7 @@ struct DaemonState {
     /// Transform cache directory
     cache_dir: PathBuf,
     transformer: Mutex<Option<Arc<Transformer>>>,
+    lazy_transformer: Mutex<Option<Arc<Transformer>>>,
     /// Active watch sessions
     watch_sessions: Mutex<HashMap<String, WatchSession>>,
     /// Shared worker pool
@@ -126,6 +127,7 @@ impl DaemonState {
             configs: Mutex::new(HashMap::new()),
             cache_dir,
             transformer: Mutex::new(None),
+            lazy_transformer: Mutex::new(None),
             watch_sessions: Mutex::new(HashMap::new()),
             worker_pool: Mutex::new(None),
             worker_script: Mutex::new(None),
@@ -1158,12 +1160,30 @@ async fn execute_single_project_tests(
     // Discover test files
     let discovery = TestDiscovery::new((*config).clone());
     let transformer = {
-        let mut current = state
-            .transformer
+        let lazy = request.flags.lazy_imports;
+        if lazy {
+            anyhow::ensure!(
+                !request.flags.ci
+                    && !request.flags.coverage
+                    && !config.collect_coverage
+                    && !request.flags.update_snapshots,
+                "--lazyImports is only for local runs without coverage or snapshot updates"
+            );
+        }
+        let slot = if lazy {
+            &state.lazy_transformer
+        } else {
+            &state.transformer
+        };
+        let mut current = slot
             .lock()
             .map_err(|_| anyhow::anyhow!("Transformer lock poisoned"))?;
         if current.is_none() {
-            *current = Some(Arc::new(Transformer::new(&state.cache_dir)?));
+            *current = Some(Arc::new(if lazy {
+                Transformer::with_import_mode(&state.cache_dir, true)?
+            } else {
+                Transformer::new(&state.cache_dir)?
+            }));
         }
         Arc::clone(current.as_ref().unwrap())
     };
