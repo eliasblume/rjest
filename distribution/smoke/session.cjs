@@ -29,6 +29,31 @@ async function check() {
   const normal = openSession({ fileCache: true });
   const lazy = openSession({ lazyImports: true, fileCache: true });
   try {
+    fs.writeFileSync('events.ts', 'export const seen: string[] = [];');
+    fs.writeFileSync('first.ts', "import { seen } from './events'; seen.push('a'); export const a = 1;");
+    fs.writeFileSync('last.ts', "import { seen } from './events'; seen.push('b'); export const b = 2;");
+    fs.writeFileSync('group.ts', "export * from './first'; export * from './last';");
+    fs.writeFileSync('group.test.ts', [
+      "import { a } from './group';",
+      "import { seen } from './events';",
+      'const first = a;',
+      "test(seen.join(','), () => {",
+      '  expect(first).toBe(1);',
+      "  expect(require('./group').b).toBe(2);",
+      "  expect(seen).toEqual(['a', 'b']);",
+      '});',
+    ].join('\n'));
+    for (const [session, order] of [[normal, 'a,b'], [lazy, 'a'], [normal, 'a,b']]) {
+      const result = await session.run('group.test.ts');
+      assert.equal(result.num_passed_tests, 1);
+      assert.equal(result.test_results[0].tests[0].name, order);
+    }
+    fs.writeFileSync('side.test.ts', [
+      "import './group';",
+      "import { seen } from './events';",
+      "test('all effects', () => expect(seen).toEqual(['a', 'b']));",
+    ].join('\n'));
+    assert.equal((await lazy.run('side.test.ts')).num_passed_tests, 1);
     const first = await normal.run('agent.test.ts');
     assert.equal(first.num_passed_tests, 2);
     assert.equal(first.test_results[0].tests[0].name, 'register,import');
@@ -57,8 +82,10 @@ async function check() {
     assert.equal(process.env.RJEST_EXPERIMENTAL_FILE_CACHE, previous);
   } finally {
     const statuses = await Promise.all([normal.close(), lazy.close()]);
-    for (const file of ['agent.test.ts', 'subject.ts', 'deferred.ts', 'register.ts', 'state.ts'])
-      fs.unlinkSync(file);
+    for (const file of [
+      'agent.test.ts', 'subject.ts', 'deferred.ts', 'register.ts', 'state.ts',
+      'events.ts', 'first.ts', 'last.ts', 'group.ts', 'group.test.ts', 'side.test.ts',
+    ]) fs.rmSync(file, { force: true });
     assert.deepEqual(statuses, [0, 1]);
   }
   await assert.rejects(normal.run('agent.test.ts'), /closed/);

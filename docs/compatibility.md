@@ -129,11 +129,15 @@ the daemon. Coverage runs skip the file cache and preloading.
 `--lazyImports` changes the evaluation order of local modules. SWC defers
 relative imports with bindings until first use. A bare side-effect import
 like `import './setup'` stays eager, including when there is also a bound import
-from the same specifier. CommonJS `require` calls and package imports keep their
-usual behavior. An unused binding can hide an import error or a side effect,
+from the same specifier. For local files with only multiple relative
+`export *` declarations, bound imports read re-exports in declaration order
+until the requested name is found. Enumerating the namespace or explicitly
+requiring it loads the remaining sources. Native packages still load through
+Node. An unused binding can hide an import error or a side effect,
 and mocks, cycles and decorators may observe different initialization order.
 Use it for exploratory runs and recheck with ordinary imports before accepting
-a result. CI, coverage and snapshot updates require ordinary imports.
+a result. Test names derived from function source can also change. CI, coverage
+and snapshot updates require ordinary imports.
 Each mode has a separate transform cache. Modules loaded inside
 `jest.isolateModules` or `jest.isolateModulesAsync` and after `jest.resetModules()`
 use eager code so their dependencies initialize in the correct module registry.

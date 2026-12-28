@@ -1,14 +1,14 @@
 use super::imports::{Import, Imports};
 use anyhow::{ensure, Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use swc_common::comments::{Comments, SingleThreadedComments};
 use swc_common::errors::{Handler, HANDLER};
 use swc_common::sync::Lrc;
 use swc_common::{FileName, Globals, Mark, SourceMap, Spanned, SyntaxContext, GLOBALS};
 use swc_ecma_ast::{
-    CallExpr, ClassMember, EsVersion, Id, ImportSpecifier, KeyValueProp, Module, ModuleDecl,
-    ModuleItem, Pass, Program, Prop, PropName,
+    CallExpr, ClassMember, EsVersion, Expr, Id, ImportSpecifier, KeyValueProp, MemberExpr,
+    MemberProp, Module, ModuleDecl, ModuleItem, Pass, Program, Prop, PropName,
 };
 use swc_ecma_codegen::text_writer::JsWriter;
 use swc_ecma_codegen::Emitter;
@@ -111,6 +111,12 @@ pub(super) fn compile_with_options(
     // worker requests can enter here on threads without any SWC scopes.
     GLOBALS.set(&Globals::default(), || {
         let (mut program, imports) = parse(path, source, syntax, &cm, Some(&comments))?;
+        if lazy_imports {
+            if let Some(paths) = star_exports(&program) {
+                let paths = serde_json::to_string(&paths)?;
+                return Ok((format!("require.__rjestStar(module, {paths});"), imports));
+            }
+        }
         HANDLER.set(&handler, || {
             HELPERS.set(&Helpers::new(false), || {
                 lower(&mut program, syntax, cm.clone(), &comments, lazy_imports);
@@ -186,10 +192,10 @@ fn lower(
     }
 
     use_worker_jest(program, unresolved);
-    let lazy = if lazy_imports {
-        relative_imports(program)
+    let (lazy, bound) = if lazy_imports {
+        bound_imports(program)
     } else {
-        Lazy::default()
+        (Lazy::default(), HashSet::new())
     };
     common_js::common_js(
         Resolver::Default,
@@ -203,6 +209,9 @@ fn lower(
         FeatureFlag::default(),
     )
     .process(program);
+    if !bound.is_empty() {
+        program.visit_mut_with(&mut ImportCalls(bound));
+    }
     // CommonJS generates require() statements and can request interop helpers.
     // Hoist mocks ahead of those loads, then inline all requested helpers.
     jest().process(program);
@@ -214,9 +223,9 @@ fn lower(
 
 // Only defer local imports with bindings. A bare side-effect import of the
 // same specifier takes precedence, regardless of declaration order.
-fn relative_imports(program: &Program) -> Lazy {
+fn bound_imports(program: &Program) -> (Lazy, HashSet<String>) {
     let Program::Module(module) = program else {
-        return Lazy::default();
+        return (Lazy::default(), HashSet::new());
     };
     let mut imports = HashMap::new();
     for item in &module.body {
@@ -224,17 +233,75 @@ fn relative_imports(program: &Program) -> Lazy {
             let Some(name) = decl.src.value.as_atom() else {
                 continue;
             };
-            if name.starts_with("./") || name.starts_with("../") {
-                *imports.entry(name.clone()).or_insert(true) &= !decl.specifiers.is_empty();
-            }
+            *imports.entry(name.clone()).or_insert(true) &= !decl.specifiers.is_empty();
         }
     }
-    Lazy::List(
+    let bindings = imports
+        .iter()
+        .filter(|(_, bound)| **bound)
+        .map(|(name, _)| name.to_string())
+        .collect();
+    let lazy = Lazy::List(
         imports
             .into_iter()
-            .filter_map(|(name, defer)| defer.then_some(name))
+            .filter_map(|(name, defer)| {
+                (defer && (name.starts_with("./") || name.starts_with("../"))).then_some(name)
+            })
             .collect(),
-    )
+    );
+    (lazy, bindings)
+}
+
+// Only a module made entirely of local star re-exports is eligible. A
+// directive, import, package re-export or executable statement rules it out.
+fn star_exports(program: &Program) -> Option<Vec<String>> {
+    let module = program.as_module()?;
+    if module.body.len() < 2 {
+        return None;
+    }
+    module
+        .body
+        .iter()
+        .map(|item| {
+            let ModuleItem::ModuleDecl(ModuleDecl::ExportAll(decl)) = item else {
+                return None;
+            };
+            let src = decl.src.value.as_atom()?;
+            (!decl.type_only
+                && decl.with.is_none()
+                && (src.starts_with("./") || src.starts_with("../")))
+            .then(|| src.to_string())
+        })
+        .collect()
+}
+
+// Distinguish generated bound imports (including mapped local packages)
+// from explicit side effects and user-authored require() calls.
+struct ImportCalls(HashSet<String>);
+
+impl VisitMut for ImportCalls {
+    fn visit_mut_call_expr(&mut self, call: &mut CallExpr) {
+        call.visit_mut_children_with(self);
+        if !call.span.is_dummy() || call.args.len() != 1 {
+            return;
+        }
+        let Some(src) = call.args[0].expr.as_lit().and_then(|lit| lit.as_str()) else {
+            return;
+        };
+        let Some(name) = src.value.as_atom() else {
+            return;
+        };
+        let Some(callee) = call.callee.as_mut_expr() else {
+            return;
+        };
+        if callee.is_ident_ref_to("require") && self.0.contains(name.as_ref()) {
+            **callee = Expr::Member(MemberExpr {
+                span: call.span,
+                obj: callee.clone(),
+                prop: MemberProp::Ident("__rjestImport".into()),
+            });
+        }
+    }
 }
 
 // With legacy TS fields, an uninitialized public declaration must not shadow

@@ -152,6 +152,68 @@ test('isolated graphs use eager code even if the outer cache is deferred', async
   assert.deepEqual(modes, [false, true]);
 });
 
+test('bound star imports keep live getters and load remaining exports on demand', (t) => {
+  const { write, suite } = project(t);
+  write('state.ts', 'module.exports = []');
+  write('a.ts', "require('./state').push('a'); exports.name = 'a'; exports.default = 42");
+  write('b.ts', "require('./state').push('b'); exports.name = 'b'; exports.count = 2");
+  write('index.ts', "require.__rjestStar(module, ['./a', './b'])");
+  const { require: load } = suite(undefined, {}, { lazyImports: true });
+  const state = load('./state');
+  const values = load.__rjestImport('./index');
+  assert.equal(values.__esModule, true);
+  assert.deepEqual(state, []);
+  assert.equal(values.name, 'a');
+  assert.deepEqual(state, ['a']);
+  load('./a').name = 'updated';
+  assert.equal(values.name, 'updated');
+  assert.equal('count' in values, true);
+  assert.equal(values.count, 2);
+  assert.deepEqual(state, ['a', 'b']);
+  assert.equal(values.name, 'updated');
+  assert.deepEqual(Object.keys(values), ['name', 'count']);
+  assert.equal(values.default, undefined);
+  assert.equal(Object.getOwnPropertyDescriptor(values, 'name').configurable, true);
+  assert.equal(load('./index'), values);
+});
+
+test('enumeration, explicit requires and mocks complete a deferred namespace', (t) => {
+  const { write, suite } = project(t);
+  write('first.ts', "exports.a = 1");
+  write('last.ts', "throw new Error('not mocked')");
+  write('barrel.ts', "require.__rjestStar(module, ['./first', './last'])");
+  for (const complete of [
+    (values, load) => load('./barrel'),
+    (values, load, jest) => jest.requireActual('./barrel'),
+    values => Object.keys(values),
+    values => Object.freeze(values),
+    values => Object.getOwnPropertyDescriptor(values, 'b'),
+  ]) {
+    let calls = 0;
+    const { require: load, jest } = suite(undefined, {}, { lazyImports: true });
+    jest.mock('./last', () => { calls++; return { b: 2 }; });
+    const values = load.__rjestImport('./barrel');
+    assert.equal(values.a, 1);
+    assert.equal(calls, 0);
+    complete(values, load, jest);
+    assert.equal(calls, 1);
+    assert.equal(values.b, 2);
+  }
+  const current = suite(undefined, {}, { lazyImports: true });
+  assert.throws(() => current.require('./barrel'), /not mocked/);
+});
+
+test('star cycles do not recursively initialize a module or hide later names', (t) => {
+  const { write, suite } = project(t);
+  write('a.ts', "require.__rjestStar(module, ['./b', './one'])");
+  write('b.ts', "require.__rjestStar(module, ['./a', './two'])");
+  write('one.ts', 'exports.one = 1');
+  write('two.ts', 'exports.two = 2');
+  const { require: load } = suite(undefined, {}, { lazyImports: true });
+  const values = load.__rjestImport('./a');
+  assert.deepEqual({ ...values }, { two: 2, one: 1 });
+});
+
 test('preloaded code is lazy, respects mocks and is rechecked on require', (t) => {
   const { write, suite } = project(t);
   const contents = 'export const value = 1';

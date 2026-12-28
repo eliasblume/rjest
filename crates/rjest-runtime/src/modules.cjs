@@ -207,6 +207,67 @@ function resolveImport(req, id, filename, directories) {
   return file;
 }
 
+// A file consisting solely of local export-star declarations can expose a
+// live namespace one dependency at a time. Stop at the first definition.
+// Enumeration, mutation and explicit require() must see the whole namespace.
+const completeStars = new WeakMap();
+function reExport(mod, names) {
+  const { exports, require } = mod;
+  Object.defineProperty(exports, '__esModule', { value: true });
+  let index = 0;
+  let loading = false;
+  function advance(key) {
+    if (loading || index >= names.length || (key !== undefined && Object.hasOwn(exports, key))) return;
+    loading = true;
+    try {
+      while (index < names.length && (key === undefined || !Object.hasOwn(exports, key))) {
+        const from = require(names[index]);
+        for (const name of Object.keys(from)) {
+          if (name !== 'default' && !Object.hasOwn(exports, name)) {
+            Object.defineProperty(exports, name, {
+              enumerable: true, configurable: true, get: () => from[name],
+            });
+          }
+        }
+        index++;
+      }
+    } finally {
+      loading = false;
+    }
+  }
+  completeStars.set(mod, () => advance());
+  mod.exports = new Proxy(exports, {
+    get(target, key, receiver) {
+      advance(key);
+      return Reflect.get(target, key, receiver);
+    },
+    has(target, key) {
+      advance(key);
+      return Reflect.has(target, key);
+    },
+    ownKeys(target) {
+      advance();
+      return Reflect.ownKeys(target);
+    },
+    getOwnPropertyDescriptor(target, key) {
+      advance(key);
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+    defineProperty(target, key, desc) {
+      advance();
+      return Reflect.defineProperty(target, key, desc);
+    },
+    deleteProperty(target, key) {
+      advance();
+      return Reflect.deleteProperty(target, key);
+    },
+    preventExtensions(target) {
+      advance();
+      return Reflect.preventExtensions(target);
+    },
+  });
+}
+
 function createModules({
   config, coverage, entry, code, transform, globals, jest, setTimeout, mockExports, preload, onDependency,
   lazyImports = false,
@@ -291,7 +352,7 @@ function createModules({
   function context(filename) {
     const req = createRequire(filename);
     const resolve = (id) => mapped(id) ?? resolveFile(req, id, filename, directories);
-    function load(id, actual = false) {
+    function load(id, actual = false, bound = false) {
       if (id === '@jest/globals') return { ...globals, jest: api };
       const direct = id === entry || factories.has(id);
       const alias = direct ? null : mapped(id);
@@ -306,6 +367,7 @@ function createModules({
       if (!script && !asset) return req(file);
       if (modules.has(file)) {
         const existing = modules.get(file);
+        if (lazyImports && !bound) completeStars.get(existing)?.();
         if (existing.loaded || !existing.exports?.__esModule) return existing.exports;
         // TypeScript CommonJS exposes undefined for a class read through a
         // circular import before its declaration. SWC emits a live getter.
@@ -351,6 +413,7 @@ function createModules({
           child.jest,
           testError,
         );
+        if (lazyImports && !bound) completeStars.get(mod)?.();
         mod.loaded = true;
         return mod.exports;
       } catch (error) {
@@ -412,6 +475,10 @@ function createModules({
     const localRequire = Object.assign((id) => load(id), req, {
       resolve: Object.assign(resolve, req.resolve),
     });
+    if (lazyImports) {
+      localRequire.__rjestImport = id => load(id, false, deferred);
+      localRequire.__rjestStar = reExport;
+    }
     return { require: localRequire, jest: api };
   }
   return context(entry);

@@ -166,7 +166,7 @@ impl Transformer {
 
     pub(crate) fn deferred(cache_dir: &Path, eager: Arc<Self>) -> Result<Self> {
         Ok(Self {
-            cache: TransformCache::open(&cache_dir.join("lazy-imports-v1"))?,
+            cache: TransformCache::open(&cache_dir.join("lazy-imports-v2"))?,
             eager: Some(eager),
         })
     }
@@ -282,7 +282,6 @@ mod tests {
             "import './dep';",
             "import './dep'; import { read } from './dep'; export const run = () => read();",
             "import { read } from './dep'; import './dep'; export const run = () => read();",
-            "import { read } from 'package'; export const run = () => read();",
             "export * from './dep';",
             "const dep = require('./dep');",
         ] {
@@ -292,6 +291,38 @@ mod tests {
                 lazy.transform(&file).unwrap().code,
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn only_bound_imports_may_read_a_partial_star_namespace() {
+        let compile = |source: &str| {
+            swc::compile_with_options(Path::new("main.ts"), source.into(), true)
+                .unwrap()
+                .0
+        };
+        let code = compile(
+            "import { read } from './lib'; export const run = () => read(); require('./lib');",
+        );
+        assert!(code.contains("require.__rjestImport("), "{code}");
+        assert!(
+            code.contains("require('./lib')") || code.contains("require(\"./lib\")"),
+            "{code}"
+        );
+        let pkg = compile("import { read } from 'package'; export const run = () => read();");
+        assert!(
+            pkg.contains("require.__rjestImport(") && !pkg.contains("const data ="),
+            "{pkg}"
+        );
+        let stars = "export * from './a'; export * from '../b';";
+        assert!(compile(stars).contains("__rjestStar"));
+        for extra in [
+            "import './effect';",
+            "export * from 'external';",
+            "export const n = 1;",
+            "export type * from './types';",
+        ] {
+            assert!(!compile(&format!("{stars} {extra}")).contains("__rjestStar"));
         }
     }
 
