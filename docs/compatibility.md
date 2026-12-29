@@ -51,6 +51,12 @@
 | `--shardTimings <file>` | — | Experimental | Balance `--shard` by previous suite durations. Repeat for each file from the previous run. |
 | `--writeTimings <file>` | — | Experimental | Write suite durations to a new file after a successful run. |
 | `--testPathPatterns` | 1 | **Done** | Repeatable path inclusion regex |
+| `--listTests` | 1 | Native | List absolute paths without running setup or suites. Use `--json` for a JSON array, optionally with `--outputFile`. |
+| `--roots <dir> ...` | 1 | Native | Override configured roots. Relative paths resolve from the project rootDir. |
+| `--silent` | 1 | Native | Suppress suite console output while preserving test reports, failures and explicit process writes. |
+| `--no-cache` | 1 | Native | Skip reusable configuration, discovery, transform and local compilation caches for this request. |
+| `--cacheDirectory <dir>` | 1 | Native | Keep transform data under `<dir>/rjest`. Relative paths resolve from the invocation directory. |
+| `--no-coverage` | 4 | Native | Override `collectCoverage` for this request. The last explicit coverage flag wins. |
 | `--bail[=<n>]`, `-b` | 1 | **Done** | Stop scheduling test files after `n` failed suites (default 1); falls back to `bail` from the config |
 | `--maxWorkers`, `-w` | 1 | **Done** | Number of worker processes |
 | `--json` | 1 | **Done** | Jest totals, suite and assertion results alongside the original rjest keys. Use `--machine` for native fields only. |

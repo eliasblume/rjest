@@ -72,12 +72,13 @@ fn run_tests(args: Args) -> Result<()> {
     // Build request from args
     let request = args.to_run_request()?;
 
-    // Send to daemon and get response
-    let response =
-        client::Client::connect_or_start()?.send_request(rjest_protocol::Request::Run(request))?;
-
-    // Render output
-    match response {
+    let message = if args.list_tests {
+        rjest_protocol::Request::ListTests(request)
+    } else {
+        rjest_protocol::Request::Run(request)
+    };
+    match client::Client::connect_or_start()?.send_request(message)? {
+        rjest_protocol::Response::ListedTests { paths } => output::list_tests(&paths, &args),
         rjest_protocol::Response::Run(run_response) => {
             output::render(&run_response, &args)?;
             if let Some(message) = no_tests_message(&run_response, &args) {
@@ -244,6 +245,33 @@ mod fallback {
         }
 
         // Forward flags
+        if args.list_tests {
+            cmd.arg("--listTests");
+        }
+        if args.silent {
+            cmd.arg("--silent");
+        }
+        if args.no_coverage {
+            cmd.arg("--no-coverage");
+        }
+        if args.no_cache {
+            cmd.arg("--no-cache");
+        }
+        if let Some(dir) = &args.cache_directory {
+            cmd.arg("--cacheDirectory").arg(dir);
+        }
+        if !args.roots.is_empty() {
+            cmd.arg("--roots").args(&args.roots);
+        }
+        if args.run_tests_by_path {
+            cmd.arg("--runTestsByPath");
+        }
+        if !args.find_related_tests.is_empty() {
+            cmd.arg("--findRelatedTests").args(&args.find_related_tests);
+        }
+        for pattern in &args.test_path_ignore_patterns {
+            cmd.arg("--testPathIgnorePatterns").arg(pattern);
+        }
         if args.run_in_band {
             cmd.arg("--runInBand");
         }

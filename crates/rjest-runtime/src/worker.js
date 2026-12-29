@@ -147,6 +147,14 @@ async function run({ path, code, config = {}, learn, preload, lazy_imports, para
     if (parallel_worker != null) process.env.JEST_WORKER_ID = String(parallel_worker + 1);
     config = { root_dir: require('node:path').dirname(path), setup_files: [], setup_files_after_env: [], ...config };
     if (config.ci) process.env.CI = 'true';
+    if (config.silent) {
+      // Preserve direct process writes, protocol replies and the next suite's console.
+      const { Console } = require('node:console');
+      const { Writable } = require('node:stream');
+      const sink = new Writable({ write(_chunk, _encoding, done) { done(); } });
+      descriptors.set('console', Object.getOwnPropertyDescriptor(globalThis, 'console'));
+      globalThis.console = new Console(sink, sink);
+    }
     if (config.coverage_dir)
       coverage = require('./coverage.cjs').start(config.coverage_dir);
     assertions = createAssertions({

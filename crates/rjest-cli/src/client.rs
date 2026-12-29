@@ -41,9 +41,10 @@ impl Client {
     /// Send a request and wait for response using pooled connection
     pub fn send_request(&mut self, request: Request) -> Result<Response> {
         let timeout = match &request {
-            Request::Run(_) | Request::WatchStart(_) | Request::WatchPoll(_) => {
-                Duration::from_secs(7200)
-            }
+            Request::Run(_)
+            | Request::ListTests(_)
+            | Request::WatchStart(_)
+            | Request::WatchPoll(_) => Duration::from_secs(7200),
             _ => DEFAULT_TIMEOUT,
         };
         self.socket.set_opt::<RecvTimeout>(Some(timeout))?;

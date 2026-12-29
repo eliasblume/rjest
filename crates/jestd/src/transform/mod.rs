@@ -153,7 +153,7 @@ impl TransformCache {
 
 /// Transform pipeline for compiling TypeScript/JSX
 pub struct Transformer {
-    cache: TransformCache,
+    cache: Option<TransformCache>,
     // Deferred runs can enter an isolated module scope at any point. Resolve
     // those requests through the same eager cache used by ordinary runs.
     eager: Option<Arc<Transformer>>,
@@ -162,16 +162,23 @@ pub struct Transformer {
 impl Transformer {
     pub fn new(cache_dir: &Path) -> Result<Self> {
         Ok(Self {
-            cache: TransformCache::open(cache_dir)?,
+            cache: Some(TransformCache::open(cache_dir)?),
             eager: None,
         })
     }
 
     pub(crate) fn deferred(cache_dir: &Path, eager: Arc<Self>) -> Result<Self> {
         Ok(Self {
-            cache: TransformCache::open(&cache_dir.join("lazy-imports-v2"))?,
+            cache: Some(TransformCache::open(&cache_dir.join("lazy-imports-v2"))?),
             eager: Some(eager),
         })
+    }
+
+    pub(crate) fn uncached(lazy: bool) -> Self {
+        Self {
+            cache: None,
+            eager: lazy.then(|| Arc::new(Self::uncached(false))),
+        }
     }
 
     pub(crate) fn lazy_imports(&self) -> bool {
@@ -188,7 +195,8 @@ impl Transformer {
         let source_hash = blake3::hash(source.as_bytes()).to_hex().to_string();
         let result = self
             .cache
-            .get(path, &source_hash)
+            .as_ref()
+            .and_then(|cache| cache.get(path, &source_hash))
             .filter(|result| metadata::unchanged(&result.metadata_inputs))
             .unwrap_or_else(|| TransformResult {
                 version: TRANSFORM_VERSION,
@@ -216,7 +224,9 @@ impl Transformer {
             )?;
             result.code = Some(code);
             result.imports.get_or_insert(imports);
-            self.cache.set(path, &result);
+            if let Some(cache) = &self.cache {
+                cache.set(path, &result);
+            }
         } else {
             crate::metrics::record_cache_hit();
         }
@@ -229,7 +239,9 @@ impl Transformer {
         if result.imports.is_none() {
             crate::metrics::record_cache_miss();
             result.imports = Some(swc::imports(path, source)?);
-            self.cache.set(path, &result);
+            if let Some(cache) = &self.cache {
+                cache.set(path, &result);
+            }
         } else {
             crate::metrics::record_cache_hit();
         }
@@ -581,14 +593,26 @@ const Component = (props: Props) => {
         let file = temp.path().join("value.ts");
         fs::write(&file, "export const value: number = 1;").unwrap();
         let first = transformer.transform(&file).unwrap();
-        transformer.cache.lru.lock().unwrap().clear();
-        let persisted = transformer.cache.get(&file, &first.source_hash).unwrap();
+        transformer
+            .cache
+            .as_ref()
+            .unwrap()
+            .lru
+            .lock()
+            .unwrap()
+            .clear();
+        let persisted = transformer
+            .cache
+            .as_ref()
+            .unwrap()
+            .get(&file, &first.source_hash)
+            .unwrap();
         assert_eq!(persisted.code, first.code);
 
         let mut stale = first.clone();
         stale.version = 0;
         stale.code = Some("old output".into());
-        transformer.cache.set(&file, &stale);
+        transformer.cache.as_ref().unwrap().set(&file, &stale);
         assert_eq!(transformer.transform(&file).unwrap().code, first.code);
 
         fs::write(&file, "export const value: number = 2;").unwrap();

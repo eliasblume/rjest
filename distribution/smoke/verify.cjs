@@ -24,6 +24,13 @@ assert.equal(pnpm(['exec','rjest','--version']), require('../package/package.jso
 fs.writeFileSync('jest.config.cjs',"module.exports={testMatch:['<rootDir>/*.test.ts'],coverageReporters:['json']};");
 fs.writeFileSync('value.ts','export const answer: number = 42;');
 fs.writeFileSync('sample.test.ts',"import {answer} from './value';test('works',()=>expect(answer).toBe(42));");
+const flags = ['--ci','--roots','.','--no-coverage','--cacheDirectory','custom-cache','--silent','--json'];
+const paths = invoke(...flags,'--listTests');
+assert.deepEqual(paths.map(file => path.basename(file)), ['sample.test.ts']);
+assert.equal(invoke(...flags,'--no-cache').numPassedTests,1);
+assert.equal(fs.existsSync('custom-cache'),false);
+assert.equal(invoke(...flags).numPassedTests,1);
+assert.equal(fs.existsSync('custom-cache/rjest/transforms.sled'),true);
 const data = invoke('--ci','--config','jest.config.cjs','--runInBand','--coverage','--json');
 assert.equal(data.num_passed_tests,1);
 assert.equal(data.success,true);

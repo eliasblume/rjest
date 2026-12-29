@@ -5,25 +5,44 @@ use std::io::IsTerminal;
 use crate::args::Args;
 mod jest;
 
+fn write_json(value: &impl serde::Serialize, args: &Args) -> Result<()> {
+    if let Some(path) = &args.output_file {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("Creating {}", parent.display()))?;
+        }
+        std::fs::write(path, serde_json::to_vec(value)?)
+            .with_context(|| format!("Writing {}", path.display()))?;
+    } else {
+        // Watch clients delimit successive pretty-printed reports at the closing brace.
+        println!("{}", serde_json::to_string_pretty(value)?);
+    }
+    Ok(())
+}
+
+pub fn list_tests(paths: &[String], args: &Args) -> Result<()> {
+    if args.output_file.is_some() {
+        return write_json(&paths, args);
+    }
+    if args.json || args.machine {
+        println!("{}", serde_json::to_string(paths)?);
+        return Ok(());
+    }
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    for path in paths {
+        writeln!(stdout, "{path}")?;
+    }
+    Ok(())
+}
+
 /// Render test results to stdout
 pub fn render(response: &RunResponse, args: &Args) -> Result<()> {
     if let Some(text) = &response.coverage_report {
         eprint!("{text}");
     }
     if args.json {
-        let report = jest::report(response)?;
-        if let Some(path) = &args.output_file {
-            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("Creating {}", parent.display()))?;
-            }
-            std::fs::write(path, serde_json::to_vec(&report)?)
-                .with_context(|| format!("Writing {}", path.display()))?;
-        } else {
-            // Watch clients delimit successive pretty-printed reports at the
-            // closing brace on its own line.
-            println!("{report:#}");
-        }
+        write_json(&jest::report(response)?, args)?;
     } else if args.machine {
         println!("{}", serde_json::to_string_pretty(response)?);
     } else {

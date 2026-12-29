@@ -31,6 +31,9 @@ without failing a test. Check the process exit code and the suite's `message`.
 
 ```sh
 pnpm exec rjest --runTestsByPath src/example.test.ts -t "handles empty input"
+pnpm exec rjest --listTests --roots src test --json
+pnpm exec rjest --silent --no-cache --no-coverage
+pnpm exec rjest --cacheDirectory .cache
 pnpm exec rjest --config jest.unit.config.js --watch
 pnpm exec rjest --ci --coverage --maxWorkers=3
 pnpm exec rjest --ci --shard=1/3 --json

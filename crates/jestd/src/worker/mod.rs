@@ -107,6 +107,8 @@ pub struct WorkerConfig {
     pub json_output: bool,
     pub root_dir: PathBuf,
     pub ci: bool,
+    pub silent: bool,
+    pub no_cache: bool,
     #[serde(skip)]
     pub worker_limit: usize,
     pub coverage_dir: Option<PathBuf>,
@@ -276,7 +278,8 @@ impl Worker {
         self.last_activity = Instant::now();
 
         let entry = &transform.original_path;
-        let learn = registration.is_none()
+        let learn = !config.no_cache
+            && registration.is_none()
             && self.tests_run == 0
             && config.coverage_dir.is_none()
             && std::env::var("RJEST_EXPERIMENTAL_PRELOAD").as_deref() == Ok("1");
@@ -858,6 +861,8 @@ mod tests {
             json_output: false,
             root_dir: PathBuf::from("/test"),
             ci: false,
+            silent: false,
+            no_cache: false,
             worker_limit: 1,
             coverage_dir: None,
             module_name_mapper: Default::default(),
@@ -955,6 +960,8 @@ mod tests {
             json_output: false,
             root_dir: PathBuf::from("/test"),
             ci: false,
+            silent: false,
+            no_cache: false,
             worker_limit: 1,
             coverage_dir: None,
             module_name_mapper: Default::default(),

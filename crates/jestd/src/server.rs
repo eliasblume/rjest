@@ -102,14 +102,20 @@ struct DaemonState {
     configs: Mutex<HashMap<ConfigKey, CachedConfig>>,
     /// Transform cache directory
     cache_dir: PathBuf,
-    transformer: Mutex<Option<Arc<Transformer>>>,
-    lazy_transformer: Mutex<Option<Arc<Transformer>>>,
+    // Bound the number of open sled databases when clients rotate cacheDirectory.
+    transformers: Mutex<lru::LruCache<PathBuf, TransformSet>>,
     /// Active watch sessions
     watch_sessions: Mutex<HashMap<String, WatchSession>>,
     /// Shared worker pool
     worker_pool: Mutex<Option<WorkerPool>>,
     /// Worker script path (cached)
     worker_script: Mutex<Option<PathBuf>>,
+}
+
+// Evict both modes together. A lazy transformer holds its eager database open.
+struct TransformSet {
+    eager: Arc<Transformer>,
+    lazy: Option<Arc<Transformer>>,
 }
 
 impl DaemonState {
@@ -126,8 +132,7 @@ impl DaemonState {
             total_tests_run: AtomicU64::new(0),
             configs: Mutex::new(HashMap::new()),
             cache_dir,
-            transformer: Mutex::new(None),
-            lazy_transformer: Mutex::new(None),
+            transformers: Mutex::new(lru::LruCache::new(std::num::NonZeroUsize::new(4).unwrap())),
             watch_sessions: Mutex::new(HashMap::new()),
             worker_pool: Mutex::new(None),
             worker_script: Mutex::new(None),
@@ -234,11 +239,73 @@ impl DaemonState {
         }
     }
 
+    fn transformer(&self, flags: &RunFlags, invocation: &Path) -> Result<Arc<Transformer>> {
+        if flags.no_cache {
+            return Ok(Arc::new(Transformer::uncached(flags.lazy_imports)));
+        }
+        // Both default and explicit paths must use the same key. On Windows,
+        // canonicalizing only one of them would open the same sled DB twice.
+        let directory = flags
+            .cache_directory
+            .as_ref()
+            .map(|path| invocation.join(path).join("rjest"))
+            .unwrap_or_else(|| self.cache_dir.clone());
+        std::fs::create_dir_all(&directory)
+            .with_context(|| format!("Cannot create cache directory {}", directory.display()))?;
+        let directory = directory.canonicalize()?;
+        let mut caches = self
+            .transformers
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Transformer lock poisoned"))?;
+        if !caches.contains(&directory) {
+            let eager = Arc::new(Transformer::new(&directory)?);
+            caches.put(directory.clone(), TransformSet { eager, lazy: None });
+        }
+        let set = caches.get_mut(&directory).expect("cache was just opened");
+        if !flags.lazy_imports {
+            return Ok(set.eager.clone());
+        }
+        if let Some(lazy) = &set.lazy {
+            return Ok(lazy.clone());
+        }
+        let lazy = Arc::new(Transformer::deferred(&directory, set.eager.clone())?);
+        set.lazy = Some(lazy.clone());
+        Ok(lazy)
+    }
+
     async fn get_or_load_config_async(
         &self,
         root: &Path,
         flags: &RunFlags,
     ) -> Result<Arc<JestConfig>> {
+        let mut config = if flags.no_cache {
+            Arc::new(JestConfig::load_async(root, flags.config_path.as_deref(), flags.ci).await?)
+        } else {
+            self.cached_config(root, flags).await?
+        };
+        if !flags.roots.is_empty() && config.projects.as_ref().is_none_or(Vec::is_empty) {
+            let config = Arc::make_mut(&mut config);
+            config.roots = flags
+                .roots
+                .iter()
+                .map(|value| {
+                    let path = resolve_root_path(&config.root_dir, value);
+                    anyhow::ensure!(
+                        path.is_dir(),
+                        "Test root is not a directory: {}",
+                        path.display()
+                    );
+                    Ok(path)
+                })
+                .collect::<Result<_>>()?;
+        }
+        if flags.no_coverage {
+            Arc::make_mut(&mut config).collect_coverage = false;
+        }
+        Ok(config)
+    }
+
+    async fn cached_config(&self, root: &Path, flags: &RunFlags) -> Result<Arc<JestConfig>> {
         let key = ConfigKey {
             root: root.into(),
             selected: flags.config_path.clone(),
@@ -520,6 +587,15 @@ async fn handle_request(msg: &[u8], state: &Arc<DaemonState>) -> Response {
             })
         }
 
+        Request::ListTests(request) => match list_tests(&request, state).await {
+            Ok(paths) => Response::ListedTests { paths },
+            Err(error) => Response::Error(ErrorResponse {
+                code: ErrorCode::InternalError,
+                message: format!("{error:#}"),
+                details: None,
+            }),
+        },
+
         Request::Run(run_request) => match execute_tests(&run_request, state).await {
             Ok(response) => Response::Run(response),
             Err(e) => {
@@ -608,6 +684,8 @@ fn create_worker_config(
         json_output: false,
         root_dir: config.root_dir.clone(),
         ci: false,
+        silent: false,
+        no_cache: false,
         worker_limit: 1,
         coverage_dir: None,
         module_name_mapper: config.module_name_mapper.clone(),
@@ -678,13 +756,20 @@ async fn execute_tests(request: &RunRequest, state: &Arc<DaemonState>) -> Result
                 "Sharding requires one project per invocation"
             );
             let bail = effective_bail(request.flags.bail, config.bail);
-            return execute_multi_project_tests(request, state, &project_root, projects, bail)
-                .await;
+            return execute_multi_project_tests(
+                request,
+                state,
+                &project_root,
+                &config.root_dir,
+                projects,
+                bail,
+            )
+            .await;
         }
     }
 
     // Delegate single-project execution
-    execute_single_project_tests(request, state, &project_root).await
+    execute_single_project_tests(request, state, &project_root, &config).await
 }
 
 /// Start a new watch session
@@ -832,7 +917,7 @@ async fn poll_watch_session(
             && !config.collect_coverage
             && config.projects.is_none()
         {
-            let discovery = TestDiscovery::new((*config).clone());
+            let discovery = TestDiscovery::new((*config).clone()).with_cache(!run.flags.no_cache);
             let selected = discovery.find_tests_matching(&run.patterns)?;
             let changed: std::collections::HashSet<_> = changed_files
                 .iter()
@@ -908,11 +993,39 @@ fn stop_watch_session(request: &WatchStopRequest, state: &Arc<DaemonState>) {
     }
 }
 
+// Join path components rather than appending a slash to a Windows verbatim path.
+// The config loader returns the project's native rootDir, which can differ from cwd.
+fn resolve_root_path(root: &Path, value: &str) -> PathBuf {
+    let path = Path::new(value);
+    root.join(path.strip_prefix("<rootDir>").unwrap_or(path))
+        .components()
+        .collect()
+}
+
+fn project_path(project: &serde_json::Value, root_dir: &Path) -> Option<PathBuf> {
+    let Some(value) = project
+        .as_str()
+        .or_else(|| project.get("rootDir")?.as_str())
+    else {
+        warn!("Project needs a path or rootDir, skipping");
+        return None;
+    };
+    let project_path = resolve_root_path(root_dir, value);
+
+    if !project_path.exists() {
+        warn!("Project path does not exist: {}", project_path.display());
+        return None;
+    }
+
+    Some(project_path)
+}
+
 /// Execute tests across multiple projects in a monorepo
 async fn execute_multi_project_tests(
     request: &RunRequest,
     state: &Arc<DaemonState>,
     root_dir: &Path,
+    project_base: &Path,
     projects: &[serde_json::Value],
     bail: u32,
 ) -> Result<RunResponse> {
@@ -943,43 +1056,9 @@ async fn execute_multi_project_tests(
         }
 
         // Extract project path from the config value
-        let project_path = match project {
-            serde_json::Value::String(s) => {
-                // Project is a path string
-                let path = if s.starts_with('<') {
-                    // Handle <rootDir>/path patterns
-                    s.replace("<rootDir>", &root_dir.to_string_lossy())
-                } else if std::path::Path::new(s).is_absolute() {
-                    s.clone()
-                } else {
-                    root_dir.join(s).to_string_lossy().to_string()
-                };
-                PathBuf::from(path)
-            }
-            serde_json::Value::Object(obj) => {
-                // Project is an inline config - use rootDir if specified
-                if let Some(serde_json::Value::String(root)) = obj.get("rootDir") {
-                    if std::path::Path::new(root).is_absolute() {
-                        PathBuf::from(root)
-                    } else {
-                        root_dir.join(root)
-                    }
-                } else {
-                    // No rootDir specified, skip this project
-                    warn!("Project config missing rootDir, skipping");
-                    continue;
-                }
-            }
-            _ => {
-                warn!("Invalid project config type, skipping");
-                continue;
-            }
-        };
-
-        if !project_path.exists() {
-            warn!("Project path does not exist: {}", project_path.display());
+        let Some(project_path) = project_path(project, project_base) else {
             continue;
-        }
+        };
 
         info!("Running tests for project: {}", project_path.display());
 
@@ -999,7 +1078,15 @@ async fn execute_multi_project_tests(
         };
 
         // Execute tests for this project
-        match execute_single_project_tests(&project_request, state, root_dir).await {
+        let result = async {
+            let child_root = validate_project_root(&project_request.project_root)?;
+            let child = state
+                .get_or_load_config_async(&child_root, &project_request.flags)
+                .await?;
+            execute_single_project_tests(&project_request, state, root_dir, &child).await
+        }
+        .await;
+        match result {
             Ok(result) => {
                 anyhow::ensure!(
                     result.coverage_report.is_none(),
@@ -1151,58 +1238,49 @@ fn timed_shard(
     Ok(())
 }
 
-/// Execute tests for a single project (extracted from execute_tests)
-async fn execute_single_project_tests(
-    request: &RunRequest,
-    state: &Arc<DaemonState>,
-    invocation_root: &Path,
-) -> Result<RunResponse> {
-    let start_time = Instant::now();
-
-    // Validate and canonicalize project root
-    let project_root = validate_project_root(&request.project_root)?;
-
-    // Load configuration for this project (async to avoid blocking)
+/// Listing uses the same filters and partitioning, but never opens the transform
+/// database, starts a test run or evaluates setup files. Related selection only
+/// parses import edges.
+async fn list_tests(request: &RunRequest, state: &DaemonState) -> Result<Vec<String>> {
+    let root = validate_project_root(&request.project_root)?;
     let config = state
-        .get_or_load_config_async(&project_root, &request.flags)
+        .get_or_load_config_async(&root, &request.flags)
         .await?;
+    let transformer = Transformer::uncached(false);
+    let mut paths = Vec::new();
+    if let Some(projects) = config.projects.as_ref().filter(|p| !p.is_empty()) {
+        anyhow::ensure!(
+            request.flags.shard.is_none(),
+            "Sharding requires one project per invocation"
+        );
+        for project in projects {
+            let Some(path) = project_path(project, &config.root_dir) else {
+                continue;
+            };
+            let mut flags = request.flags.clone();
+            flags.config_path = None;
+            let child = state.get_or_load_config_async(&path, &flags).await?;
+            paths.extend(select_tests(request, &child, &root, &transformer, true)?);
+        }
+    } else {
+        paths = select_tests(request, &config, &root, &transformer, true)?;
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(paths
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
+}
 
-    // Discover test files
-    let discovery = TestDiscovery::new((*config).clone());
-    let transformer = {
-        let lazy = request.flags.lazy_imports;
-        if lazy {
-            anyhow::ensure!(
-                !request.flags.ci
-                    && !request.flags.coverage
-                    && !config.collect_coverage
-                    && !request.flags.update_snapshots,
-                "--lazyImports is only for local runs without coverage or snapshot updates"
-            );
-        }
-        let eager = {
-            let mut slot = state
-                .transformer
-                .lock()
-                .map_err(|_| anyhow::anyhow!("Transformer lock poisoned"))?;
-            if slot.is_none() {
-                *slot = Some(Arc::new(Transformer::new(&state.cache_dir)?));
-            }
-            Arc::clone(slot.as_ref().unwrap())
-        };
-        if lazy {
-            let mut slot = state
-                .lazy_transformer
-                .lock()
-                .map_err(|_| anyhow::anyhow!("Deferred transformer lock poisoned"))?;
-            if slot.is_none() {
-                *slot = Some(Arc::new(Transformer::deferred(&state.cache_dir, eager)?));
-            }
-            Arc::clone(slot.as_ref().unwrap())
-        } else {
-            eager
-        }
-    };
+fn select_tests(
+    request: &RunRequest,
+    config: &JestConfig,
+    invocation_root: &Path,
+    transformer: &Transformer,
+    listing: bool,
+) -> Result<Vec<PathBuf>> {
+    let discovery = TestDiscovery::new(config.clone()).with_cache(!request.flags.no_cache);
     let mut test_files = if !request.flags.find_related_tests.is_empty() {
         let related: Vec<PathBuf> = request
             .flags
@@ -1210,17 +1288,21 @@ async fn execute_single_project_tests(
             .iter()
             .map(PathBuf::from)
             .collect();
-        discovery.find_related_tests(invocation_root, &related, &[], &transformer)?
+        discovery.find_related_tests(invocation_root, &related, &[], transformer)?
     } else if request.flags.only_changed {
         let changed = crate::git::get_changed_files(invocation_root)?;
-        discovery.find_related_tests(invocation_root, &changed, &request.patterns, &transformer)?
+        discovery.find_related_tests(invocation_root, &changed, &request.patterns, transformer)?
     } else if request.flags.run_tests_by_path {
         let paths = request
             .patterns
             .iter()
             .map(|path| invocation_root.join(path).to_string_lossy().into_owned())
             .collect::<Vec<_>>();
-        discovery.find_tests_by_path(&paths)?
+        if listing {
+            discovery.list_tests_by_path(&paths)?
+        } else {
+            discovery.find_tests_by_path(&paths)?
+        }
     } else {
         discovery.find_tests_matching(&request.patterns)?
     };
@@ -1247,6 +1329,29 @@ async fn execute_single_project_tests(
             shard_files(&mut test_files, &config.root_dir, index, count)?;
         }
     }
+    Ok(test_files)
+}
+
+/// Execute tests for a single project (extracted from execute_tests)
+async fn execute_single_project_tests(
+    request: &RunRequest,
+    state: &DaemonState,
+    invocation_root: &Path,
+    config: &JestConfig,
+) -> Result<RunResponse> {
+    let start_time = Instant::now();
+
+    if request.flags.lazy_imports {
+        anyhow::ensure!(
+            !request.flags.ci
+                && !request.flags.coverage
+                && !config.collect_coverage
+                && !request.flags.update_snapshots,
+            "--lazyImports is only for local runs without coverage or snapshot updates"
+        );
+    }
+    let transformer = state.transformer(&request.flags, invocation_root)?;
+    let test_files = select_tests(request, config, invocation_root, &transformer, false)?;
     if test_files.is_empty() {
         return Ok(RunResponse {
             success: no_tests_is_success(&request.flags),
@@ -1280,7 +1385,7 @@ async fn execute_single_project_tests(
 
     // Create worker config using helper
     let mut worker_config = create_worker_config(
-        &config,
+        config,
         request.flags.update_snapshots,
         request.flags.test_name_pattern.clone(),
     );
@@ -1293,13 +1398,12 @@ async fn execute_single_project_tests(
     );
     worker_config.worker_limit = max_workers;
     worker_config.ci = request.flags.ci;
+    worker_config.silent = request.flags.silent;
+    worker_config.no_cache = request.flags.no_cache;
     worker_config.json_output = request.flags.json_output;
     let coverage = if request.flags.coverage || config.collect_coverage {
         let dir = tempfile::tempdir()?;
-        std::fs::write(
-            dir.path().join("config.json"),
-            serde_json::to_vec(&*config)?,
-        )?;
+        std::fs::write(dir.path().join("config.json"), serde_json::to_vec(config)?)?;
         worker_config.coverage_dir = Some(dir.path().into());
         Some(dir)
     } else {

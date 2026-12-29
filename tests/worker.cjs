@@ -134,9 +134,15 @@ test(
     fs.writeFileSync(helper, 'exports.answer = 8');
     assert.equal((await run(check)).passed, false);
     assert.equal(transforms, 2);
+    // Warm code must not satisfy a cache-disabled request or be replaced by it.
+    assert.equal((await run(check, { no_cache: true })).passed, false);
+    assert.equal((await run(check, { no_cache: true })).passed, false);
+    assert.equal(transforms, 4);
+    assert.equal((await run(check)).passed, false);
+    assert.equal(transforms, 4);
     const rejection = await run("test('async',()=>{Promise.reject(new Error('unhandled'))})");
     assert.equal(rejection.passed, false);
-    assert.match(rejection.tests.at(-1).error.message, /unhandled/);
+    assert.match(rejection.suite_errors[0].message, /unhandled/);
     const recovery = await run(`
     test('fresh',async ()=>{
       expect(require('./value').answer).toBe(8);
@@ -279,4 +285,32 @@ test('config loader expands project paths and preserves ordered rules', (t) => {
   const [file, options] = result.transform['\\.md$'];
   assert.equal(path.normalize(file), path.join(real, 'text.cjs'));
   assert.deepEqual(options, { trim: true });
+});
+
+test('silent applies to a single suite and leaves direct writes and failures visible', () => {
+  const request = (silent) => JSON.stringify({
+    type: 'run', path: __filename,
+    config: { root_dir: __dirname, silent },
+    code: [
+      'console.warn("loading");',
+      'test("case", () => {',
+      'console.log("running"); console.error("testing");',
+      'process.stderr.write("direct\\n");',
+      'throw new Error("assertion reached"); });',
+    ].join('\n'),
+  });
+  const result = require('node:child_process').spawnSync(process.execPath, [
+    require.resolve('../crates/rjest-runtime/src/worker.js'),
+  ], {
+    windowsHide: true, encoding: 'utf8', timeout: 10000,
+    input: request(true) + '\n' + request(false) + '\n',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stderr.trim().split(/\r?\n/), ['direct', 'loading', 'running', 'testing', 'direct']);
+  const replies = result.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.equal(replies.length, 2);
+  for (const reply of replies) {
+    assert.equal(reply.passed, false);
+    assert.match(reply.tests[0].error.message, /assertion reached/);
+  }
 });

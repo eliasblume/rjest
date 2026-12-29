@@ -20,14 +20,17 @@ fn key(entry: &Path) -> Vec<u8> {
 
 impl Transformer {
     pub(crate) fn remember(&self, entry: &Path, paths: &[PathBuf]) {
+        let Some(cache) = &self.cache else { return };
         if let Ok(bytes) = serde_json::to_vec(&paths[..paths.len().min(PRELOAD_LIMIT)]) {
-            let _ = self.cache.db.insert(key(entry), bytes);
+            let _ = cache.db.insert(key(entry), bytes);
         }
     }
 
     pub(crate) fn preload(&self, entry: &Path, root: &Path) -> Preload {
-        let Some(paths) = self
-            .cache
+        let Some(cache) = &self.cache else {
+            return Vec::new();
+        };
+        let Some(paths) = cache
             .db
             .get(key(entry))
             .ok()
@@ -107,7 +110,12 @@ mod tests {
         assert_eq!(prepared[0].2, t.transform(&a).unwrap().code.unwrap());
         fs::remove_file(a).unwrap();
         assert!(t.preload(&entry, &root).is_empty());
-        t.cache.db.insert(key(&entry), b"bad".as_slice()).unwrap();
+        t.cache
+            .as_ref()
+            .unwrap()
+            .db
+            .insert(key(&entry), b"bad".as_slice())
+            .unwrap();
         assert!(t.preload(&entry, &root).is_empty());
     }
 }

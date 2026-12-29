@@ -317,3 +317,78 @@ test(
     }
   },
 );
+
+test('native discovery, coverage and cache flags stay local to each request', { timeout: 60000 }, t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'rjest-flags-'));
+  const options = {
+    cwd, encoding: 'utf8', windowsHide: true, timeout: 15000,
+    env: {
+      ...process.env, CI: '', RJEST_FALLBACK: '0', RJEST_MAX_WORKERS: '1',
+      RJEST_SOCKET: process.platform === 'win32'
+        ? '\\\\.\\pipe\\' + path.basename(cwd) : path.join(cwd, 'flags.sock'),
+      RJEST_CACHE_DIR: path.join(cwd, 'default-cache'),
+    },
+  };
+  const cli = (...args) => spawnSync(exe('jest'), args, options);
+  t.after(() => {
+    cli('--daemon-stop');
+    fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  const ok = (...args) => {
+    const result = cli(...args);
+    assert.equal(result.status, 0, String(result.error || '') + result.stderr + result.stdout);
+    return result.stdout.trim();
+  };
+  const write = (file, content) => fs.writeFileSync(path.join(cwd, file), content);
+  for (const sub of ['a', 'b']) fs.mkdirSync(path.join(cwd, sub));
+  write('package.json', '{}');
+  write('jest.config.cjs', "module.exports={ roots:['<rootDir>/a'],collectCoverage:true,setupFiles:['<rootDir>/setup.js'] };");
+  write('setup.js', "require('node:fs').writeFileSync(require('node:path').join(__dirname, 'started'), 'yes');");
+  write('a/one.test.ts', "throw Error('must never execute while listing');");
+  write('b/two.test.ts', "import { value } from './value'; test('value',()=>expect(value).toBe(42));");
+  write('b/value.ts', "export const value: number = 42;");
+  const names = (...args) => JSON.parse(ok('--listTests', '--json', ...args)).map(file => {
+    assert.ok(path.isAbsolute(file));
+    return path.basename(file);
+  });
+  assert.deepEqual(names(), ['one.test.ts']);
+  write('projects.cjs', "module.exports={projects:['<rootDir>/a','<rootDir>/b']};");
+  assert.deepEqual(names('--config', 'projects.cjs'), ['one.test.ts', 'two.test.ts']);
+  assert.deepEqual(names('--config', 'projects.cjs', '--runTestsByPath', 'b/two.test.ts'), ['two.test.ts']);
+  assert.equal(ok('--listTests', '--roots=<rootDir>/b'), path.join(fs.realpathSync.native(cwd), 'b', 'two.test.ts'));
+  assert.deepEqual(names('--roots', 'a', 'b'), ['one.test.ts', 'two.test.ts']);
+  assert.deepEqual(names('--roots=b', '--runTestsByPath', 'b/two.test.ts'), ['two.test.ts']);
+  assert.deepEqual(names('--roots=b', '--runTestsByPath', 'a/one.test.ts'), []);
+  assert.deepEqual(names('--roots=b', '--runTestsByPath', 'b/missing.test.ts'), ['missing.test.ts']);
+  assert.deepEqual(names('--roots', 'a', 'b', '--shard=1/2').concat(
+    names('--roots', 'a', 'b', '--shard=2/2')).sort(), ['one.test.ts', 'two.test.ts']);
+  assert.deepEqual(names('--roots', '<rootDir>/b', '--findRelatedTests', 'b/value.ts'), ['two.test.ts']);
+  assert.deepEqual(names('--roots', 'b', '--testPathIgnorePatterns=two'), []);
+  assert.deepEqual(names('--roots', 'b', '--testPathPatterns=two'), ['two.test.ts']);
+  assert.equal(path.basename(ok('--listTests', '--roots=b')), 'two.test.ts');
+  assert.equal(ok('--listTests', '--json', '--outputFile=out/paths.json'), '');
+  assert.equal(path.basename(JSON.parse(fs.readFileSync(path.join(cwd, 'out/paths.json')))[0]), 'one.test.ts');
+  assert.equal(fs.existsSync(path.join(cwd, 'started')), false);
+  assert.notEqual(cli('--listTests', '--roots=missing').status, 0);
+  const flags = ['--roots=b', '--no-coverage', '--silent', '-i', '--json'];
+  const run = (...args) => {
+    const data = JSON.parse(ok(...flags, ...args));
+    assert.equal(data.numPassedTests, 1);
+    assert.equal(data.numTotalTestSuites, 1);
+  };
+  const cache = path.join(cwd, 'custom cache');
+  run('--cacheDirectory', cache, '--no-cache');
+  assert.equal(fs.existsSync(cache), false);
+  assert.equal(fs.existsSync(path.join(cwd, 'started')), true);
+  assert.equal(fs.existsSync(path.join(cwd, 'coverage')), false);
+  run('--cacheDirectory=custom cache');
+  assert.equal(fs.existsSync(path.join(cache, 'rjest', 'transforms.sled')), true);
+  const standard = path.join(cwd, 'default-cache', 'rjest', 'transforms.sled');
+  assert.equal(fs.existsSync(standard), false);
+  run();
+  assert.equal(fs.existsSync(standard), true);
+  // These must hit the same open database, including on Windows verbatim paths.
+  run('--cacheDirectory', options.env.RJEST_CACHE_DIR);
+  run('--cacheDirectory=./default-cache');
+  assert.deepEqual(names(), ['one.test.ts']);
+});

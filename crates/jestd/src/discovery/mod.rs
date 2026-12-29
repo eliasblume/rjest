@@ -65,6 +65,7 @@ impl DirectoryState {
 /// Discover test files in a project based on Jest configuration
 pub struct TestDiscovery {
     config: JestConfig,
+    cache_enabled: bool,
     config_hash: u64,
 }
 
@@ -74,12 +75,16 @@ impl TestDiscovery {
         let config_hash = compute_config_hash(&config);
         Self {
             config,
+            cache_enabled: true,
             config_hash,
         }
     }
 
     /// Find all test files matching the configuration
     pub fn find_tests(&self) -> Result<Vec<PathBuf>> {
+        if !self.cache_enabled {
+            return self.discover_tests();
+        }
         // Release the global lock before checking the filesystem.
         let cached = DISCOVERY_CACHE
             .read()
@@ -99,6 +104,11 @@ impl TestDiscovery {
         self.discover_tests()
     }
 
+    pub(crate) fn with_cache(mut self, enabled: bool) -> Self {
+        self.cache_enabled = enabled;
+        self
+    }
+
     fn roots(&self) -> impl Iterator<Item = PathBuf> + '_ {
         self.config
             .roots
@@ -114,7 +124,7 @@ impl TestDiscovery {
     fn discover_tests(&self) -> Result<Vec<PathBuf>> {
         let mut test_files = HashSet::new();
         let mut directories = Vec::new();
-        let mut cacheable = true;
+        let mut cacheable = self.cache_enabled;
 
         for root_path in self.roots() {
             debug!("Searching for tests in {}", root_path.display());
@@ -174,6 +184,16 @@ impl TestDiscovery {
 
     /// Resolve explicit absolute test paths. An empty selection means all tests.
     pub fn find_tests_by_path(&self, paths: &[String]) -> Result<Vec<PathBuf>> {
+        self.explicit_paths(paths, false)
+    }
+
+    /// Listing filters the supplied paths against the project's roots and patterns.
+    /// Executing a path still requires a real file inside the canonical root.
+    pub(crate) fn list_tests_by_path(&self, paths: &[String]) -> Result<Vec<PathBuf>> {
+        self.explicit_paths(paths, true)
+    }
+
+    fn explicit_paths(&self, paths: &[String], listing: bool) -> Result<Vec<PathBuf>> {
         if paths.is_empty() {
             return self.find_tests();
         }
@@ -197,14 +217,28 @@ impl TestDiscovery {
                     return None;
                 }
                 let file = root.join(relative);
-                (self.is_test(&file)
-                    && file.is_file()
+                if !self.is_test(&file) {
+                    return None;
+                }
+                if listing
+                    && !file.exists()
+                    && !relative
+                        .components()
+                        .any(|c| c == std::path::Component::ParentDir)
+                {
+                    return Some(file);
+                }
+                (file.is_file()
                     && file
                         .canonicalize()
                         .is_ok_and(|resolved| resolved.starts_with(canonical_root)))
                 .then_some(file)
             });
-            files.push(selected.ok_or_else(|| anyhow::anyhow!("Unknown test path: {requested}"))?);
+            match selected {
+                Some(file) => files.push(file),
+                None if listing => continue,
+                None => anyhow::bail!("Unknown test path: {requested}"),
+            }
         }
         files.sort();
         files.dedup();

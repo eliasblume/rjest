@@ -18,6 +18,30 @@ pub struct Args {
     #[arg(short = 'i', long = "runInBand")]
     pub run_in_band: bool,
 
+    /// List matching paths without evaluating tests or setup files
+    #[arg(long = "listTests", conflicts_with_all = ["session","watch","watch_all","write_timings"])]
+    pub list_tests: bool,
+
+    /// Override discovery directories (relative to rootDir)
+    #[arg(long, num_args = 1..)]
+    pub roots: Vec<String>,
+
+    /// Suppress console output from tests and setup files
+    #[arg(long)]
+    pub silent: bool,
+
+    /// Disable coverage even when enabled in the project configuration
+    #[arg(long = "no-coverage", overrides_with = "coverage")]
+    pub no_coverage: bool,
+
+    /// Bypass reusable discovery, module and transform caches
+    #[arg(long = "no-cache")]
+    pub no_cache: bool,
+
+    /// Store native transforms in this directory
+    #[arg(long = "cacheDirectory")]
+    pub cache_directory: Option<std::path::PathBuf>,
+
     /// Validate explicit paths without walking the project
     #[arg(long = "runTestsByPath")]
     pub run_tests_by_path: bool,
@@ -197,6 +221,11 @@ impl Args {
     pub fn to_run_flags(&self) -> RunFlags {
         RunFlags {
             run_in_band: self.run_in_band,
+            roots: self.roots.clone(),
+            silent: self.silent,
+            no_coverage: self.no_coverage,
+            no_cache: self.no_cache,
+            cache_directory: self.cache_directory.clone(),
             run_tests_by_path: self.run_tests_by_path,
             lazy_imports: self.lazy_imports,
             parallel_tests: self.parallel_tests,
@@ -379,6 +408,31 @@ mod tests {
         let mut full = vec!["jest"];
         full.extend_from_slice(argv);
         Args::try_parse_from(full).unwrap().to_run_flags()
+    }
+
+    #[test]
+    fn discovery_and_runtime_overrides() {
+        let args = parse(&[
+            "--listTests",
+            "--roots",
+            "a",
+            "b",
+            "--roots=c",
+            "--json",
+            "--coverage",
+            "--no-coverage",
+            "--silent",
+            "--no-cache",
+            "--cacheDirectory=space here",
+        ]);
+        assert!(args.list_tests && args.json);
+        let f = args.to_run_flags();
+        assert_eq!(f.roots, ["a", "b", "c"]);
+        assert!(f.no_coverage && !f.coverage && f.silent && f.no_cache);
+        assert_eq!(f.cache_directory, Some("space here".into()));
+        let f = flags(&["--no-coverage", "--coverage"]);
+        assert!(f.coverage && !f.no_coverage);
+        assert!(Args::try_parse_from(["jest", "--listTests", "--watch"]).is_err());
     }
 
     #[test]

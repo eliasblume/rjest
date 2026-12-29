@@ -4,6 +4,10 @@
 - Install this package from public npm. If a previous `@eliasblume:registry`
   override routes it to GitHub Packages, check that scope before requesting credentials.
 - Run `pnpm exec rjest --doctor` to check the platform, worker and runtime dependencies.
+- To discover suites without executing them, use `pnpm exec rjest --listTests --json`.
+  Optional `--roots src test` replaces the configured search roots. Use paths relative to rootDir.
+  Use `--silent` to suppress test console output while preserving failures and reports.
+  For cache diagnostics, use `--no-cache` or choose a separate `--cacheDirectory path`.
 - Start with `pnpm exec rjest --runTestsByPath path/to/file.test.ts --json`.
   Add `-t pattern` for one test. Use `--config path` for a non-default config.
 - For one slow file with independent cases, add `--parallelTests` or use

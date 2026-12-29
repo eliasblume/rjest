@@ -73,6 +73,8 @@ where
 pub enum Request {
     /// Run tests matching the given patterns
     Run(RunRequest),
+    /// Discovery only. A daemon without this variant rejects it rather than running tests.
+    ListTests(RunRequest),
     /// Start a watch session
     WatchStart(WatchStartRequest),
     /// Poll for changes in watch mode
@@ -95,6 +97,9 @@ pub enum Request {
 pub enum Response {
     /// Test run results
     Run(RunResponse),
+    ListedTests {
+        paths: Vec<String>,
+    },
     /// Watch session started with initial run results
     WatchStarted(WatchStartedResponse),
     /// Watch poll results
@@ -129,6 +134,16 @@ pub struct RunRequest {
 pub struct RunFlags {
     /// Run tests serially in a single worker
     pub run_in_band: bool,
+    #[serde(default)]
+    pub roots: Vec<String>,
+    #[serde(default)]
+    pub silent: bool,
+    #[serde(default)]
+    pub no_coverage: bool,
+    #[serde(default)]
+    pub no_cache: bool,
+    #[serde(default)]
+    pub cache_directory: Option<std::path::PathBuf>,
     #[serde(default)]
     pub run_tests_by_path: bool,
     /// Local development only. Changes the timing of relative imports.

@@ -287,7 +287,7 @@ function createModules({
     : undefined;
   const directories = {
     local: new Map(),
-    track: !coverage && process.env.RJEST_EXPERIMENTAL_FILE_CACHE === '1',
+    track: !config.no_cache && !coverage && process.env.RJEST_EXPERIMENTAL_FILE_CACHE === '1',
   };
   const mapper = mapperFor(config.module_name_mapper);
   const transforms = rules(config.transform);
@@ -407,7 +407,9 @@ function createModules({
         else {
           const forceEager = file !== entry && lazyImports && !deferred;
           if (file !== entry && !forceEager) onDependency?.(file);
-          fn = compile(file, entry, code, transform, directories.track, prepared, deferred, forceEager);
+          fn = config.no_cache
+            ? compileSource(file === entry ? code : transform(file, undefined, forceEager || undefined), file)
+            : compile(file, entry, code, transform, directories.track, prepared, deferred, forceEager);
         }
         mod.require = child.require;
         fn.call(

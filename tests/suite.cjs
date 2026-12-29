@@ -110,7 +110,9 @@ check(
 
 check('setup and assertion errors cannot hide failures or prevent cleanup', async () => {
   const events = [];
+  const suiteErrors = [];
   const suite = createSuite({
+    suiteErrors,
     beforeTest(name) {
       if (name === 'init') throw new Error('init failed');
     },
@@ -166,10 +168,11 @@ check('setup and assertion errors cannot hide failures or prevent cleanup', asyn
       'each failed',
       'init failed',
       'body failed\n\ncleanup failed\n\nassertions',
-      'teardown failed',
       undefined,
     ],
   );
+  assert.equal(suiteErrors.length, 1);
+  assert.match(suiteErrors[0].message, /afterAll hook: teardown failed/);
   assert.equal(results.at(-1).status, 'passed');
   assert.deepEqual(events, [
     'clean',
@@ -251,7 +254,7 @@ check('empty and invalid collections fail explicitly', async () => {
   );
   assert.throws(() => suite.globals.test('missing'), /requires a function/);
   assert.throws(() => createSuite({ testNamePattern: '[' }), SyntaxError);
-  assert.equal((await suite.run())[0].status, 'failed');
+  await assert.rejects(suite.run(), /at least one test/);
 });
 
 check('each formats tables, preserves arguments and handles done and modifiers', async () => {
