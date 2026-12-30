@@ -60,6 +60,34 @@ const sessionCheck = spawnSync(process.execPath, ['session.cjs'], {
   cwd: __dirname, encoding: 'utf8', windowsHide: true, timeout: 60000,
 });
 assert.equal(sessionCheck.status, 0, String(sessionCheck.error || '') + sessionCheck.stderr);
+// Start cold in a normal package script. A failed assertion must leave the
+// local server available to the next invocation without masking exit code 1.
+fs.writeFileSync('sample.test.ts', `
+  const fs = require('node:fs');
+  test('retry', () => {
+    fs.appendFileSync('attempts.txt', process.ppid + '/' + process.pid + '\\n');
+    expect(fs.readFileSync('verdict.txt', 'utf8')).toBe('pass');
+  });
+`);
+const retry = ['test','--runTestsByPath','sample.test.ts'];
+try {
+  pnpm(['test','--daemon-stop']);
+  fs.writeFileSync('attempts.txt', '');
+  fs.writeFileSync('verdict.txt', 'fail');
+  pnpm(retry, __dirname, 1);
+  pnpm(retry, __dirname, 1);
+  fs.writeFileSync('verdict.txt', 'pass');
+  pnpm(retry);
+  pnpm([...retry,'--ci']);
+  pnpm(retry);
+  const attempts = fs.readFileSync('attempts.txt', 'utf8').trim().split('\n');
+  assert.equal(attempts.length, 5);
+  assert.match(attempts[0], /^\d+\/\d+$/);
+  assert.notEqual(attempts[3], attempts[0]);
+  assert.deepEqual(attempts.slice(1), [attempts[0], attempts[0], attempts[3], attempts[0]]);
+} finally {
+  pnpm(['test','--daemon-stop']);
+}
 fs.writeFileSync('sample.test.ts', `
   test('worker ' + process.pid + ' ' + process.env.RUNNER_SAMPLE, () => {
     expect(1).toBe(1);

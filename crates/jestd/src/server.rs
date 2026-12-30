@@ -2,11 +2,12 @@ use anyhow::{Context, Result};
 use nng::options::{Options, RecvTimeout};
 use nng::{Protocol, Socket};
 use rjest_protocol::{
-    ipc_address, CacheStats as ProtoCacheStats, ErrorCode, ErrorResponse, HealthResponse, Request,
-    Response, RunFlags, RunRequest, RunResponse, StatusResponse, TestError as ProtoTestError,
-    TestFileResult as ProtoTestFileResult, TestResult as ProtoTestResult, TestStatus,
-    WatchPollRequest, WatchPollResponse, WatchStartRequest, WatchStartedResponse, WatchStopRequest,
-    WorkerHealth, WorkerState, WorkerStats as ProtoWorkerStats,
+    idle_timeout, ipc_address, CacheStats as ProtoCacheStats, ErrorCode, ErrorResponse,
+    HealthResponse, Request, Response, RunFlags, RunRequest, RunResponse, StatusResponse,
+    TestError as ProtoTestError, TestFileResult as ProtoTestFileResult,
+    TestResult as ProtoTestResult, TestStatus, WatchPollRequest, WatchPollResponse,
+    WatchStartRequest, WatchStartedResponse, WatchStopRequest, WorkerHealth, WorkerState,
+    WorkerStats as ProtoWorkerStats,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -336,14 +337,6 @@ impl DaemonState {
             );
         Ok(config)
     }
-}
-
-fn idle_timeout(value: Option<&str>) -> Option<Duration> {
-    value?
-        .parse::<u32>()
-        .ok()
-        .filter(|s| *s > 0 && *s <= i32::MAX as u32 / 1000)
-        .map(|s| Duration::from_secs(s.into()))
 }
 
 /// Run the daemon RPC server

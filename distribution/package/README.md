@@ -51,6 +51,12 @@ Use `pnpm exec rjest --daemon-stop` to stop it early. To change the timeout, set
 `RJEST_IDLE_TIMEOUT_SECS` to a positive number of seconds. An explicit
 `RJEST_SOCKET` keeps the caller in control of the daemon lifetime.
 
+On Windows, a failed local test can reuse the same daemon on the next
+`pnpm test`. The launcher requests this only for an automatically managed
+daemon with an idle timeout. A supervising shell can still close background
+processes on failure. In that case, use its trusted daemon settings or
+keep a single `--session` open across edits. Test failures still exit with code 1.
+
 ## Repeated local edits
 
 In a persistent Node process, reuse one session. Each request runs tests again.

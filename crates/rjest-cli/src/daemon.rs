@@ -76,19 +76,40 @@ fn start() -> Result<()> {
 
     // Spawn daemon in background
     let mut command = Command::new(&jestd_path);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // Even with null stdio, other inheritable handles can keep the
-        // calling agent's redirected output pipes open until jestd exits.
-        command.creation_flags(0x08000000).inherit_handles(false); // CREATE_NO_WINDOW
-    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("Failed to spawn daemon")?;
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        // Even with null stdio, other inheritable handles can keep the
+        // calling agent's redirected output pipes open until jestd exits.
+        command
+            .inherit_handles(false)
+            .env_remove("RJEST_LOCAL_DAEMON");
+        // pnpm can close its job on a nonzero script exit, including a normal
+        // failed assertion. Ask for an independent lifetime only when bounded
+        // by the package's idle timer. Outer supervisors can still retain ownership.
+        if std::env::var("RJEST_LOCAL_DAEMON").as_deref() == Ok("1")
+            && rjest_protocol::idle_timeout(
+                std::env::var("RJEST_IDLE_TIMEOUT_SECS").ok().as_deref(),
+            )
+            .is_some()
+        {
+            command.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+            match command.spawn() {
+                Ok(_) => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => (),
+                Err(e) => return Err(e).context("Failed to spawn daemon"),
+            }
+        }
+        // A restrictive job may deny breakaway. Start normally inside it.
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command.spawn().context("Failed to spawn daemon")?;
 
     Ok(())
 }

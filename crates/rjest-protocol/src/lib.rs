@@ -21,6 +21,16 @@ pub fn timing_key(root: &std::path::Path, file: &std::path::Path) -> Option<Stri
     Some(relative.to_str()?.replace(std::path::MAIN_SEPARATOR, "/"))
 }
 
+/// Both the launcher and server must agree that a local daemon has an idle
+/// deadline before the launcher can give it an independent lifetime.
+pub fn idle_timeout(value: Option<&str>) -> Option<std::time::Duration> {
+    value?
+        .parse::<u32>()
+        .ok()
+        .filter(|s| *s > 0 && *s <= i32::MAX as u32 / 1000)
+        .map(|s| std::time::Duration::from_secs(s.into()))
+}
+
 /// Get the socket path for daemon communication
 ///
 /// Uses UID only (not PID) so both CLI and daemon use the same path.

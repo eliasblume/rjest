@@ -108,10 +108,16 @@ const id = createHash('sha256').update(JSON.stringify([
 ])).digest('hex').slice(0, 20);
 const env = { ...process.env, RJEST_FALLBACK: '0' };
 env.PATH = path.dirname(process.execPath) + path.delimiter + env.PATH;
-const temporary = !env.RJEST_SOCKET &&
-  (args.includes('--ci') || !/^(0|false|)$/i.test(env.CI || '')) &&
+const ci = args.includes('--ci') || !/^(0|false|)$/i.test(env.CI || '');
+const temporary = !env.RJEST_SOCKET && ci &&
   !args.some(arg => arg.startsWith('--daemon-') || ['--help','--version','--doctor'].includes(arg));
 if (!temporary && !env.RJEST_SOCKET) env.RJEST_IDLE_TIMEOUT_SECS ||= '300';
+// Only the package's own local daemon should outlive a failed package script.
+// Explicit sockets and CI processes keep their caller's lifetime policy.
+if (win) {
+  delete env.RJEST_LOCAL_DAEMON;
+  if (!ci && !env.RJEST_SOCKET) env.RJEST_LOCAL_DAEMON = '1';
+}
 const key = 'rjest-' + id + (temporary ? '-' + process.pid : '');
 env.RJEST_SOCKET ||= win ? '\\\\.\\pipe\\' + key : path.join(os.tmpdir(), key + '.sock');
 const scratch = temporary && !env.RJEST_CACHE_DIR ? fs.mkdtempSync(path.join(os.tmpdir(), 'rjest-cache-')) : null;

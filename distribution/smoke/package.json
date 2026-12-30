@@ -1,4 +1,7 @@
 {
   "name": "runner-smoke",
-  "private": true
+  "private": true,
+  "scripts": {
+    "test": "rjest --runInBand"
+  }
 }
